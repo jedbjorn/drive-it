@@ -1,6 +1,8 @@
 # Drive-It documentation
 
-Technical documentation for Drive-It. The [project README](../README.md) is the overview.
+Install the Drive-It MCP server, connect to Autodesk Revit and write Python scripts that you can rehearse, inspect and reuse.
+
+Start with the [project overview](../README.md) or [verify your first connection](https://designs-os.com/revit-mcp-server/#first-connection).
 
 - [How it works](how-it-works.md): Document targets, workspace and outside-root decisions, run history, session selection.
 - [Scripting](scripting.md): The Python environment and the built-in primitives.
