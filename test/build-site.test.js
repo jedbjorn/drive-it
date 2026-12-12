@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { SiteBuildError, buildSite, createSlugger, docUrl } from "../tools/build-site.mjs";
+import { SITE_URL, SiteBuildError, buildSite, createSlugger, docUrl } from "../tools/build-site.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -59,8 +59,20 @@ test("the repository's docs build into one page each, with every in-site link re
   // Every root-relative link in every generated page and the home page lands on a page and, with a
   // #anchor, on an element with that id.
   const pages = ["/", ...urls.filter((url) => url !== "/")];
+  const titles = new Set();
+  const descriptions = new Set();
   for (const url of pages) {
     const html = readFileSync(path.join(out, ...url.split("/").filter(Boolean), "index.html"), "utf8");
+    const canonical = SITE_URL + url;
+    assert.ok(sitemap.includes(`<loc>${canonical}</loc>`));
+    assert.deepEqual([...html.matchAll(/<link rel="canonical" href="([^"]+)"/g)].map(m => m[1]), [canonical]);
+    assert.ok(html.includes(`<meta property="og:url" content="${canonical}">`));
+    const title = html.match(/<title>([^<]+)<\/title>/)?.[1];
+    const description = html.match(/<meta name="description" content="([^"]+)"/)?.[1];
+    assert.ok(title && !titles.has(title), `distinct title for ${url}`);
+    assert.ok(description && !descriptions.has(description), `distinct description for ${url}`);
+    titles.add(title);
+    descriptions.add(description);
     for (const href of hrefs(html).filter((value) => value.startsWith("/docs/"))) {
       const [target, anchor] = href.split("#");
       const file = path.join(out, ...target.split("/").filter(Boolean), "index.html");
@@ -69,6 +81,11 @@ test("the repository's docs build into one page each, with every in-site link re
     }
   }
   const home = readFileSync(path.join(out, "index.html"), "utf8");
+  const app = JSON.parse(home.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1]);
+  assert.equal(app["@type"], "SoftwareApplication");
+  assert.equal(app.url, SITE_URL + "/");
+  assert.equal(app.softwareHelp.url, SITE_URL + docUrl("install.md"));
+  assert.match(home, /<a class="video-play" href="https:\/\/www\.youtube\.com\/watch\?v=/);
   assert.match(home, /<nav class="site-nav"[^>]*>[\s\S]*<a href="\/docs\/">Docs<\/a>[\s\S]*<\/nav>/);
 });
 

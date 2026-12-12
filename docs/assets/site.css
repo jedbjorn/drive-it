@@ -552,6 +552,12 @@ h3 {
   font-size: 0.91rem;
 }
 
+.step-grid a {
+  color: #d7e4f8;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
 .step-grid code {
   color: #d7e4f8;
 }
@@ -746,7 +752,7 @@ h3 {
 }
 
 
-/* Drive-It: the video in the hero. site.js swaps the poster for the player once the video is public. */
+/* Drive-It: the video in the hero. The poster links to YouTube until the player opens. */
 .video {
   position: relative;
   display: block;
@@ -798,20 +804,6 @@ h3 {
 .video-play:hover span {
   background: #5a7dc6;
   transform: scale(1.06);
-}
-
-.video-soon {
-  position: absolute;
-  right: 18px;
-  bottom: 18px;
-  padding: 7px 14px;
-  border: 1px solid rgba(151, 177, 235, 0.35);
-  border-radius: 999px;
-  color: #dce7fb;
-  background: rgba(17, 26, 43, 0.88);
-  font-size: 0.78rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
 }
 
 .hero-shot figcaption a {
@@ -988,12 +980,12 @@ h3 {
     gap: 16px;
   }
 
-  .site-nav {
+  .site-nav a:not([href="/docs/"]) {
     display: none;
   }
 
-  .github-link {
-    margin-left: auto;
+  .site-nav a {
+    padding-block: 10px;
   }
 
   .hero {
@@ -1048,12 +1040,6 @@ h3 {
     font-size: 1.5rem;
   }
 
-  .video-soon {
-    right: 12px;
-    bottom: 12px;
-    font-size: 0.7rem;
-  }
-
   .step-grid {
     gap: 14px;
   }
@@ -1085,6 +1071,10 @@ h3 {
 }
 
 @media (max-width: 520px) {
+  .site-header .brand-type span {
+    display: none;
+  }
+
   .brand-type span {
     max-width: 150px;
     font-size: 0.48rem;

@@ -23,59 +23,25 @@
     .catch(() => {});
 })();
 
-// The video: a poster until YouTube says the video is public, then a play button. Nothing loads from
-// YouTube's player until the visitor presses play.
+// Keep the watch link usable without JavaScript. Load the player only on a plain click.
 (() => {
-  const video = document.querySelector('.video[data-youtube-id]');
-  const id = video && video.dataset.youtubeId;
-  if (!id) {
-    return;
-  }
+  const play = document.querySelector('.video-play');
+  if (!play) return;
+  const id = new URL(play.href).searchParams.get('v');
+  if (!id) return;
 
-  const liveAt = Date.parse(video.dataset.liveAt);
-  const play = video.querySelector('.video-play');
-  const soon = video.querySelector('.video-soon');
-  const link = document.querySelector('.video-link');
-  const watchUrl = `https://www.youtube.com/watch?v=${id}`;
-
-  if (Date.now() < liveAt) {
-    const when = new Date(liveAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-    soon.textContent = `Video goes live ${when}`;
-  }
-
-  play.addEventListener('click', () => {
+  play.addEventListener('click', (event) => {
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
     const frame = document.createElement('iframe');
-    frame.src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0&playsinline=1`;
-    frame.title = 'Drive-It (YouTube)';
+    frame.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1&rel=0&playsinline=1`;
+    frame.title = 'Modeling the Eiffel Tower with Drive-It in Revit';
     frame.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share';
     frame.referrerPolicy = 'strict-origin-when-cross-origin';
     frame.allowFullscreen = true;
-    video.replaceChildren(frame);
+    play.closest('.video').replaceChildren(frame);
+    frame.focus();
   });
-
-  const check = async () => {
-    let live;
-    try {
-      // 200 for a public or unlisted video; 401, 403 or 404 for a private, scheduled or missing one.
-      const response = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(watchUrl)}`, { cache: 'no-store' });
-      live = response.ok;
-    } catch {
-      // The check itself was blocked (an ad blocker, a firewall). Go by the clock if there is one.
-      live = Date.now() >= liveAt;
-    }
-
-    if (!live) {
-      window.setTimeout(check, 60000);
-      return;
-    }
-
-    soon.hidden = true;
-    play.hidden = false;
-    link.href = watchUrl;
-    link.hidden = false;
-  };
-
-  check();
 })();
 
 // Reveal sections as they scroll into view.

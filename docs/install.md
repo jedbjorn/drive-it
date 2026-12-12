@@ -1,6 +1,6 @@
 # Install
 
-Requirements, client registration, unattended install and uninstall, the script installer, the Drive-It window and source builds.
+Install Drive-It on Windows for Revit 2026 or 2027, register Claude, ChatGPT or Codex and check your workspace in the Drive-It window.
 
 ## Requirements
 
@@ -25,7 +25,7 @@ Revit is required to use the add-in, but not to run the Node.js tests or compile
 
 ## Windows (MSI)
 
-The MSI installation steps are in the [README](../README.md#install).
+Download the MSI from the [latest release](https://github.com/jedbjorn/drive-it/releases/latest) and follow the [installation steps](../README.md#install). Once you restart your client, [check which Revit project it can see](https://designs-os.com/revit-mcp-server/#first-connection).
 
 Drive-It is a companion of [RST](https://github.com/jedbjorn/rst-c): RST's tray can install Drive-It and keep it up to date from full releases. Drive-It does not need RST, and works the same however it was installed. It appears in Settings > Apps as **Drive-It**.
 
