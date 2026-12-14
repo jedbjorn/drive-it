@@ -26,11 +26,10 @@ public sealed class RuntimeLoader : IExternalApplication
 
         // LoadFrom keeps ribbon command classes in Revit's default context
         // and resolves adjacent dependencies from the selected build.
-        foreach (var suffix in new[] { ".Core.dll", ".UI.dll" })
-        {
-            var dependency = Path.Combine(folder, product + suffix);
-            if (File.Exists(dependency)) LoadExact(dependency);
-        }
+        // A missing file must fail here, before Revit can bind a different
+        // copy that is already loaded in the process.
+        LoadExact(Path.Combine(folder, product + ".Core.dll"));
+        LoadExact(Path.Combine(folder, product + ".UI.dll"));
         var assembly = LoadExact(Path.Combine(folder, product + ".Revit.dll"));
         var entry = assembly.GetType(product + ".Revit.App", throwOnError: true)!;
         _application = (IExternalApplication)Activator.CreateInstance(entry)!;
