@@ -1114,9 +1114,11 @@ test("timeout stops the worker, retains observed effects, and removes temporary 
   });
   const target = path.join(root, "before-timeout.txt");
   const receipt = await runtime.execute(request(root, {
-    source: "files.write(args[\"path\"], \"completed\")\nwhile True: pass",
+    source: "import time\nfiles.write(args[\"path\"], \"completed\")\ntime.sleep(20)",
     arguments: { path: target },
-    timeoutMs: 300,
+    // The timer includes cold Python startup on Windows. Give the worker time
+    // to record the write, then stop it well before the sleep finishes.
+    timeoutMs: 5000,
   }));
   assert.equal(receipt.status, "timed_out");
   assert.equal(receipt.error.code, "RUN_TIMEOUT");
