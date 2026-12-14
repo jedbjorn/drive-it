@@ -25,6 +25,7 @@
 #>
 param(
   [Parameter(Mandatory = $true)] [string] $Msi,
+  [string] $Setup,
   [string[]] $Folders = @(),
   [switch] $Unsigned
 )
@@ -83,6 +84,7 @@ $msiFull = (Resolve-Path -LiteralPath $Msi).Path
 $msiName = Split-Path -Leaf $msiFull
 Write-Host 'MSI:'
 Test-File $msiFull $msiName
+if ($Setup) { Test-File (Resolve-Path -LiteralPath $Setup).Path (Split-Path -Leaf $Setup) }
 
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ('dis-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $work | Out-Null

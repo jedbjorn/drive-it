@@ -9,15 +9,6 @@ $ProgressPreference = 'SilentlyContinue'
 Set-StrictMode -Version Latest
 
 $nodeVersion = '22.16.0'
-# The supported Revit years and the add-in build each one loads (spec #22 "Shared Code"): Revit 2026
-# runs on .NET 8 and Revit 2027 on .NET 10, so src/DriveIt.Revit is published once per year, to
-# app\addin\<year>. The package manifest's revitYears carries this list to Install-DriveIt.ps1 (which
-# registers every year), Build-DriveItMsi.ps1 (detection and launch condition) and the tests.
-# Adding a year: add it here and its target framework and API packages in DriveIt.Revit.csproj.
-$revitTargets = [ordered]@{
-    '2026' = 'net8.0-windows'
-    '2027' = 'net10.0-windows'
-}
 $pythonVersion = '3.12.9'
 $repository = (Resolve-Path (Join-Path $PSScriptRoot '..')).ProviderPath
 $package = [IO.Path]::GetFullPath($OutputPath)
@@ -56,17 +47,9 @@ try {
         Pop-Location
     }
 
-    $projectPath = Join-Path $repository 'src\DriveIt.Revit\DriveIt.Revit.csproj'
-    & dotnet restore $projectPath --source 'https://api.nuget.org/v3/index.json'
-    if ($LASTEXITCODE -ne 0) {
-        throw 'dotnet could not restore the Drive It Revit add-in.'
-    }
-    foreach ($year in $revitTargets.Keys) {
-        & dotnet publish $projectPath -c Release -f $revitTargets[$year] --no-self-contained --no-restore "-p:Version=$($project.version)" -o (Join-Path $app "addin\$year")
-        if ($LASTEXITCODE -ne 0) {
-            throw "dotnet could not build the Drive It Revit $year add-in."
-        }
-    }
+    $addin = Join-Path $app 'addin'
+    & (Join-Path $PSScriptRoot 'Build-DriveItAddins.ps1') -OutputPath $addin
+    $revitYears = @(Get-ChildItem -LiteralPath $addin -Directory | Sort-Object Name | ForEach-Object { $_.Name })
 
     # The Start Menu window, beside the PowerShell operator module the installer uses.
     $operatorProject = Join-Path $repository 'src\DriveIt.Operator\DriveIt.Operator.csproj'
@@ -113,7 +96,7 @@ try {
         version = $project.version
         nodeVersion = $nodeVersion
         pythonVersion = $pythonVersion
-        revitYears = @($revitTargets.Keys)
+        revitYears = $revitYears
     }
     [IO.File]::WriteAllText((Join-Path $package 'drive-it-package.json'), ($manifest | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
 } finally {

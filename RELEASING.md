@@ -20,7 +20,8 @@ Watch **Actions › release**. When it finishes, the release is at `https://gith
 
 | Asset | What it is |
 |---|---|
-| `DriveIt-<version>.msi` | The per-user installer. Exactly one `.msi` per release. Its ProductVersion is the tag without `v` (the numeric part for a prerelease). |
+| `DriveIt-<version>.exe` | Windows setup with the final MSI embedded. The build compares its embedded bytes to the MSI and tests a silent install. |
+| `DriveIt-<version>.msi` | Per-user package for RST and unattended deployments. Exactly one `.msi` per release. Its ProductVersion is the tag without `v` (the numeric part for a prerelease). |
 | `DriveIt-<version>.zip` | The add-in and server bundle. |
 | `SHA256SUMS.txt` | `sha256sum` output over every asset above, from the final (signed) bytes, verified with `sha256sum -c` before publishing. |
 
@@ -28,7 +29,7 @@ The release fails unless the MSI passes `installer/inspect-msi.ps1` and `test/ms
 
 ## Code signing
 
-On a pushed tag, `_build.yml` can Authenticode-sign the first-party `DriveIt.*.dll`/`.exe` before the zip and MSI pack them, then the MSI, with Azure Artifact Signing (description "Designs/OS Drive-It", SHA-256, RFC 3161 timestamp). The bundled Node.js and Python keep their vendors' signatures. `installer/verify-signatures.ps1` then requires every first-party binary and the MSI to be validly signed by AnJ Arch-Tech LLC and timestamped. Every other build is checked to be unsigned.
+On a pushed tag, `_build.yml` can Authenticode-sign the first-party `DriveIt.*.dll`/`.exe` before the zip and MSI pack them, then the MSI, then the setup EXE, with Azure Artifact Signing (description "Designs/OS Drive-It", SHA-256, RFC 3161 timestamp). The bundled Node.js and Python keep their vendors' signatures. `installer/verify-signatures.ps1` then requires every first-party binary, MSI and setup EXE to be validly signed by AnJ Arch-Tech LLC and timestamped. Every other build is checked to be unsigned.
 
 Signing is **off** until the operator turns it on. While it is off, a tag still releases, unsigned, and the release workflow warns that RST must not pin it. To turn it on, once, in the repository settings:
 

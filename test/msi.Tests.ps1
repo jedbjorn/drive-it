@@ -5,6 +5,7 @@ param(
     # The same package built with a lower ProductVersion (Build-DriveItMsi.ps1 -Version): the
     # previous release this MSI upgrades, and the downgrade this MSI must block.
     [Parameter(Mandatory)][string]$LowerMsiPath,
+    [string]$SetupPath,
     [Parameter(Mandatory)][string]$LogDirectory
 )
 
@@ -83,10 +84,14 @@ function Assert-AddinsRegistered {
         Assert-MsiTest ($manifest.VendorId -eq 'DSOS') "${When}: the Revit $year add-in VendorId is '$($manifest.VendorId)', expected DSOS."
         $manifestName = $manifest.SelectSingleNode('Name').InnerText
         Assert-MsiTest ($manifestName -ceq $productName) "${When}: the Revit $year add-in is named '$manifestName', expected '$productName'."
-        $assembly = Join-Path $app "addin\$year\DriveIt.Revit.dll"
+        $dll = if ($year -eq '2026') { 'DriveIt.Loader.dll' } else { 'DriveIt.Revit.dll' }
+        $entry = if ($year -eq '2026') { 'DesignsOS.Revit.RuntimeLoader' } else { 'DriveIt.Revit.App' }
+        Assert-MsiTest ($manifest.FullClassName -ceq $entry) "${When}: wrong Revit $year entry point."
+        $assembly = Join-Path $app "addin\$year\$dll"
         Assert-MsiTest ($manifest.Assembly -eq $assembly) "${When}: Addins\$year\DriveIt.addin names '$($manifest.Assembly)', expected the MSI install's $year build $assembly."
         Assert-MsiTest ([IO.File]::Exists($assembly)) "${When}: the Revit $year build is not installed: $assembly."
     }
+    & (Join-Path $PSScriptRoot 'addin-payloads.Tests.ps1') -Root (Join-Path $app 'addin')
 }
 
 function Assert-AddinsRemoved {
@@ -303,6 +308,14 @@ foreach ($year in $revitYears) {
         continue
     }
     Set-StubRevit @($year)
+    if ($SetupPath -and $year -eq '2026') {
+        $setup = Start-Process -FilePath (Resolve-Path -LiteralPath $SetupPath).Path -ArgumentList '/quiet' -Wait -PassThru
+        Assert-MsiTest ($setup.ExitCode -eq 0) "Setup EXE returned $($setup.ExitCode) on Revit 2026."
+        Assert-InstalledVersion -Version $version -When 'After setup EXE'
+        Assert-AddinsRegistered -When 'After setup EXE'
+        Invoke-Msiexec -Operation '/x' -Log 'uninstall-setup.log' | Out-Null
+        Assert-AddinsRemoved -When 'After setup EXE uninstall'
+    }
     Invoke-Msiexec -Operation '/i' -Log "install-$year-only.log" | Out-Null
     Assert-InstalledVersion -Version $version -When "After installing with Revit $year alone"
     Assert-AddinsRegistered -When "After installing with Revit $year alone"
@@ -335,7 +348,7 @@ Assert-InstalledVersion -Version $lowerVersion -When 'After installing the lower
 # Stand in for a previous release whose add-in DLL had a higher file version: any system DLL
 # with a high version will do. Without REINSTALLMODE=amus the upgrade skips the "older" new
 # file, removes the old one with the old version, and fails with nothing installed.
-$revitDll = Join-Path $app 'addin\2026\DriveIt.Revit.dll'
+$revitDll = Join-Path $app 'addin\2026\net10\DriveIt.Revit.dll'
 $packagedHash = (Get-FileHash -LiteralPath $revitDll -Algorithm SHA256).Hash
 Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\msi.dll') -Destination $revitDll -Force
 $higher = [Diagnostics.FileVersionInfo]::GetVersionInfo($revitDll)

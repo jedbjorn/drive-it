@@ -8,7 +8,7 @@ name: release
 #   2. build   — the full _build.yml pipeline against the tagged commit, with that version
 #                stamped (MSI ProductVersion = the numeric a.b.c). Signs when the repository
 #                variable SIGNING_ENABLED is 'true' (environment "signing"; see RELEASING.md).
-#   3. assets  — DriveIt-<version>.msi (exactly one .msi), DriveIt-<version>.zip and
+#   3. assets  — DriveIt-<version>.exe, companion .msi, manual .zip and
 #                SHA256SUMS.txt over every asset, from the final (signed) bytes; checks the MSI
 #                ProductVersion against the tag and the 450 MB limit.
 #   4. publish — the only job with contents: write; creates the GitHub Release.
@@ -115,6 +115,7 @@ jobs:
           (cd dist && zip -r "$RUNNER_TEMP/$asset" DriveIt)
           mv "$RUNNER_TEMP/$asset" dist/
           mv msi/DriveIt-alpha.msi "dist/$installer"
+          mv msi/DriveIt-alpha.exe "dist/DriveIt-$VERSION.exe"
           rm -rf dist/DriveIt
           ls -l dist/
 
@@ -157,6 +158,7 @@ jobs:
           path: |
             dist/*.zip
             dist/*.msi
+            dist/*.exe
             dist/SHA256SUMS.txt
           if-no-files-found: error
 

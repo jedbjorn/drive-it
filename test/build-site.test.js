@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { fileURLToPath } from "node:url";
 import { SITE_URL, SiteBuildError, buildSite, createSlugger, docUrl } from "../tools/build-site.mjs";
 
@@ -210,4 +211,28 @@ test("a malformed %-escape is a broken link, and a heading may not take the page
     "docs/first.md": "# First\n\n## Main\n\nText.\n",
   });
   assert.throws(() => buildSite({ root: reserved, out: path.join(reserved, "_site") }), /docs\/first\.md: the heading anchor #main is reserved/);
+});
+
+test("download buttons select the matching setup EXE and fall back for older releases", async () => {
+  const script = readFileSync(path.join(REPO, "docs/assets/site.js"), "utf8");
+  const home = readFileSync(path.join(REPO, "docs/index.html"), "utf8");
+  assert.match(home, /data-installer/);
+  for (const [files, expected] of [
+    [["DriveIt-1.0.0.msi", "Other.exe", "DriveIt-1.0.0.exe"], "DriveIt-1.0.0.exe"],
+    [["DriveIt-1.0.0.msi"], "DriveIt-1.0.0.msi"],
+    [["DriveIt-0.1.0.exe"], "releases/latest"],
+  ]) {
+    const link = { href: "releases/latest" };
+    const assets = files.map(name => ({ name, browser_download_url: name }));
+    runInNewContext(script, {
+      document: {
+        querySelectorAll: selector => selector === "[data-installer]" ? [link] : [],
+        querySelector: () => null,
+      },
+      window: {},
+      fetch: async () => ({ ok: true, json: async () => ({ tag_name: "v1.0.0", assets }) }),
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(link.href, expected);
+  }
 });

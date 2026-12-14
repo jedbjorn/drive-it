@@ -55,6 +55,8 @@ public class OperatorLocatorTests
     public void ForAssemblyDirectory_IsTheAppAboveAYearsAddinOrTheOperator()
     {
         Assert.Equal(App, OperatorHost.ForAssemblyDirectory(Path.Combine(App, "addin", "2026")).AppDirectory);
+        Assert.Equal(App, OperatorHost.ForAssemblyDirectory(Path.Combine(App, "addin", "2026", "net8")).AppDirectory);
+        Assert.Equal(App, OperatorHost.ForAssemblyDirectory(Path.Combine(App, "addin", "2026", "net10")).AppDirectory);
         Assert.Equal(App, OperatorHost.ForAssemblyDirectory(Path.Combine(App, "addin", "2027") + Path.DirectorySeparatorChar).AppDirectory);
         Assert.Equal(App, OperatorHost.ForAssemblyDirectory(Path.Combine(App, "operator") + Path.DirectorySeparatorChar).AppDirectory);
     }

@@ -29,12 +29,15 @@ public sealed class OperatorHost
 
     /// <summary>
     /// The installed layout around <paramref name="assemblyDirectory"/>: <c>app\operator</c>, or
-    /// <c>app\addin\&lt;year&gt;</c>, one add-in build per supported Revit year.
+    /// <c>app\addin\&lt;year&gt;</c> with an optional net8 or net10 subdirectory.
     /// </summary>
     public static OperatorHost ForAssemblyDirectory(string? assemblyDirectory)
     {
         if (string.IsNullOrEmpty(assemblyDirectory)) return new();
-        var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(assemblyDirectory));
+        var directory = Path.TrimEndingDirectorySeparator(assemblyDirectory);
+        var parent = Path.GetDirectoryName(directory);
+        if (Path.GetFileName(directory) is "net8" or "net10")
+            parent = Path.GetDirectoryName(parent);
         if (parent is not null && string.Equals(Path.GetFileName(parent), "addin", StringComparison.OrdinalIgnoreCase))
             parent = Path.GetDirectoryName(parent);
         return new() { AppDirectory = parent };

@@ -5,8 +5,7 @@ name: _build (reusable)
 #
 # Artifacts (consumers: release.yml, acceptance tooling via `gh run download -n drive-it-msi`):
 #   drive-it-windows-alpha  DriveIt-alpha.zip, the script-installer package
-#   drive-it-msi            DriveIt-alpha.msi, the per-user MSI (release.yml renames it to
-#                           DriveIt-<version>.msi)
+#   drive-it-msi            DriveIt-alpha.msi and its standalone DriveIt-alpha.exe setup
 #   DriveIt                 the add-in and server bundle release.yml zips
 #
 # The MSI is checked against the RST companion contract twice: installer/inspect-msi.ps1 reads
@@ -16,15 +15,15 @@ name: _build (reusable)
 # registering both years' add-ins; upgrade from a lower-version build of the same package, blocked
 # downgrade, ARP name and version, C6 add-ins, uninstall; every exit 0, never 3010).
 #
-# The add-in is built once per supported Revit year from one project (spec #22): 2026 on .NET 8
-# and 2027 on .NET 10, so both SDKs are installed. test/operator-runtime.Tests.ps1 starts the
+# The add-in targets 2026 on both .NET 8 and .NET 10 and 2027 on .NET 10.
+# Install both SDKs. test/operator-runtime.Tests.ps1 starts the
 # Drive-It window on .NET 10 alone (R6).
 #
 # Code signing (input sign; true only from release.yml for a pushed v* tag while the repository
 # variable SIGNING_ENABLED is 'true', see RELEASING.md): the job then joins environment
 # "signing" (OIDC to Azure Artifact Signing; endpoint, account and profile from that environment's
 # variables) and Authenticode-signs every first-party DriveIt.*.dll/.exe in the package before the
-# zip and the MSI pack them, then the MSI. Bundled Node.js and Python keep their vendors'
+# zip and the MSI pack them, then the MSI and setup EXE. Bundled Node.js and Python keep their vendors'
 # signatures. installer/verify-signatures.ps1 then fails the job unless the MSI and every
 # first-party binary in it and in the staged bundle is validly signed and timestamped. On every
 # other build no job names the signing environment, the sign steps are skipped, and the same
@@ -40,7 +39,7 @@ on:
         default: ''
       sign:
         description: >-
-          Authenticode-sign the first-party binaries and the MSI (environment "signing").
+          Authenticode-sign the first-party binaries, MSI and setup EXE (environment "signing").
           release.yml passes true only for a pushed v* tag with SIGNING_ENABLED on.
         type: boolean
         required: false
@@ -103,6 +102,10 @@ jobs:
       - name: Build the Windows alpha package
         shell: pwsh
         run: installer/Build-DriveItPackage.ps1
+
+      - name: Check both 2026 runtimes and the 2027 API
+        shell: pwsh
+        run: test/addin-payloads.Tests.ps1 -Root artifacts/DriveIt-alpha/app/addin
 
       # Signing run only: copy the first-party binaries (app\addin, app\operator) to one folder,
       # sign that folder, and copy them back, so the bundled runtimes are never signed.
@@ -236,6 +239,45 @@ jobs:
           exclude-azure-developer-cli-credential: true
           exclude-interactive-browser-credential: true
 
+      - name: Embed the final MSI in the Windows setup EXE
+        id: setup
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./installer/smart/Build-Setup.ps1 -Msi artifacts/DriveIt-alpha.msi -Output artifacts/DriveIt-alpha.exe -Icon installer/branding/driveit.ico
+          "path=$((Resolve-Path artifacts/DriveIt-alpha.exe).Path)" | Out-File $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Azure login (OIDC, setup)
+        if: inputs.sign
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign the setup EXE
+        if: inputs.sign
+        uses: Azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files: ${{ steps.setup.outputs.path }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: Designs/OS Drive-It
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+
       # From the package's published (and, on a signing run, signed) add-ins, so the release zip
       # carries the same bytes as the MSI: <year>/DriveIt.addin and <year>/DriveIt/ for each
       # supported Revit year, copied as they are into %AppData%\Autodesk\Revit\Addins\<year>.
@@ -245,17 +287,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $stage = "stage/DriveIt"
           New-Item -ItemType Directory -Force "$stage/server" | Out-Null
-          $years = (Get-Content artifacts/DriveIt-alpha/drive-it-package.json -Raw | ConvertFrom-Json).revitYears
-          foreach ($year in $years) {
-            $addin = "artifacts/DriveIt-alpha/app/addin/$year"
-            New-Item -ItemType Directory -Force "$stage/$year/DriveIt" | Out-Null
-            Copy-Item "$addin/DriveIt.Revit.dll", "$addin/DriveIt.UI.dll", "$addin/DriveIt.Core.dll" "$stage/$year/DriveIt/"
-            if (Test-Path "$addin/Resources/icons") {
-              Copy-Item "$addin/Resources" "$stage/$year/DriveIt/" -Recurse
-            }
-            Copy-Item "src/DriveIt.Revit/DriveIt.addin" "$stage/$year/"
-          }
-          Copy-Item "server/index.js" "$stage/server/"
+          & ./installer/Stage-DriveItAddins.ps1 -Source artifacts/DriveIt-alpha/app/addin -Destination $stage
+          & ./test/addin-payloads.Tests.ps1 -Root $stage -ManualLayout
+          Copy-Item "server/*" "$stage/server/" -Recurse
           Copy-Item "package.json", "package-lock.json", "README.md", "LICENSE" "$stage/"
           Get-ChildItem $stage -Recurse -File | ForEach-Object { $_.FullName }
 
@@ -269,7 +303,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $extra = @{}
           if ($env:SIGN -ne 'true') { $extra['Unsigned'] = $true }
-          & ./installer/verify-signatures.ps1 -Msi artifacts/DriveIt-alpha.msi -Folders stage/DriveIt @extra
+          & ./installer/verify-signatures.ps1 -Msi artifacts/DriveIt-alpha.msi -Setup artifacts/DriveIt-alpha.exe -Folders stage/DriveIt @extra
           exit $LASTEXITCODE
 
       # The same package at a lower ProductVersion: the "previous release" msi.Tests.ps1 and
@@ -281,7 +315,7 @@ jobs:
 
       - name: Verify MSI install, upgrade, downgrade and uninstall
         shell: pwsh
-        run: test/msi.Tests.ps1 -MsiPath artifacts/DriveIt-alpha.msi -LowerMsiPath "$env:RUNNER_TEMP/DriveIt-lower.msi" -LogDirectory "$env:RUNNER_TEMP/msi-logs"
+        run: test/msi.Tests.ps1 -SetupPath artifacts/DriveIt-alpha.exe -MsiPath artifacts/DriveIt-alpha.msi -LowerMsiPath "$env:RUNNER_TEMP/DriveIt-lower.msi" -LogDirectory "$env:RUNNER_TEMP/msi-logs"
 
       - name: Verify the install mode across an upgrade (a refused upgrade changes nothing)
         shell: pwsh
@@ -306,11 +340,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Publish the Windows alpha MSI
+      - name: Publish the Windows setup and companion MSI
         uses: actions/upload-artifact@v4
         with:
           name: drive-it-msi
-          path: artifacts/DriveIt-alpha.msi
+          path: |
+            artifacts/DriveIt-alpha.msi
+            artifacts/DriveIt-alpha.exe
           if-no-files-found: error
           retention-days: 7
 
