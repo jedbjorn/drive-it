@@ -1,0 +1,12 @@
+<Project>
+  <!-- All payloads for a year, including the .NET 10 update, compile against the same API floor. -->
+  <PropertyGroup>
+    <RevitApiVersion Condition="'$(RevitYear)' == '2026'">2026.0.4</RevitApiVersion>
+    <RevitApiVersion Condition="'$(RevitYear)' == '2027'">2027.0.0</RevitApiVersion>
+    <DefineConstants>$(DefineConstants);REVIT$(RevitYear)</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="$(RevitApiVersion)" PrivateAssets="all" ExcludeAssets="runtime" />
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="$(RevitApiVersion)" PrivateAssets="all" ExcludeAssets="runtime" />
+  </ItemGroup>
+</Project>

@@ -279,8 +279,17 @@ try {
         (Join-Path $stagedApp 'operator\DriveIt.Operator.exe')
     )
     foreach ($year in $revitYears) {
-        foreach ($file in @('DriveIt.addin', 'DriveIt.Revit.dll', 'DriveIt.UI.dll', 'DriveIt.Core.dll')) {
-            $requiredFiles += Join-Path $stagedApp "addin\$year\$file"
+        $target = Join-Path $stagedApp "addin\$year"
+        $requiredFiles += Join-Path $target 'DriveIt.addin'
+        $payloads = @($target)
+        if ($year -eq '2026') {
+            $requiredFiles += Join-Path $target 'DriveIt.Loader.dll'
+            $payloads = @((Join-Path $target 'net8'), (Join-Path $target 'net10'))
+        }
+        foreach ($payload in $payloads) {
+            foreach ($file in 'DriveIt.Revit.dll', 'DriveIt.UI.dll', 'DriveIt.Core.dll') {
+                $requiredFiles += Join-Path $payload $file
+            }
         }
     }
     foreach ($required in $requiredFiles) {
@@ -344,7 +353,8 @@ try {
         [IO.Directory]::CreateDirectory($addinDirectory) | Out-Null
         $addinPath = Join-Path $addinDirectory 'DriveIt.addin'
         $addin = [xml](Get-Content -LiteralPath (Join-Path $app "addin\$year\DriveIt.addin") -Raw)
-        $addin.RevitAddIns.AddIn.Assembly = [string](Join-Path $app "addin\$year\DriveIt.Revit.dll")
+        $assembly = if ($year -eq '2026') { 'DriveIt.Loader.dll' } else { 'DriveIt.Revit.dll' }
+        $addin.RevitAddIns.AddIn.Assembly = [string](Join-Path $app "addin\$year\$assembly")
         # The RST family name; RST's tray and the companion contract (C6) read it.
         # SelectSingleNode: on an XmlElement, .Name is the element's own tag name.
         $addinName = $addin.RevitAddIns.AddIn.SelectSingleNode('Name')

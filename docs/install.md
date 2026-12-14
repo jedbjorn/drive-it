@@ -4,14 +4,17 @@ Install Drive-It on Windows for Revit 2026 or 2027, register Claude, ChatGPT or 
 
 ## Requirements
 
-The Windows alpha installer requires Windows and Autodesk Revit 2026, Revit 2027, or both. It provisions private Node.js and Python runtimes and reuses a suitable existing .NET runtime (8 or later: Revit 2026 installs .NET 8 and Revit 2027 installs .NET 10, and the Drive-It window runs on either) or provisions .NET 8 in Drive-It's private runtime directory. No administrator account, development checkout, global Node.js/npm, or global Python is required.
+The Windows installer needs Autodesk Revit 2026 or 2027. It brings private Node.js and Python runtimes and reuses the Windows Desktop Runtime 8 or later for the standalone Drive-It window. If necessary, it installs a private copy of .NET 8. You do not need an administrator account or a development environment.
 
-The add-in is built twice from one source: for Revit 2026 on .NET 8 against the 2026 API, and for Revit 2027 on .NET 10 against the 2027 API. Every install registers both, whichever Revit is present:
+One setup registers both years. Each time Revit 2026 starts, `DriveIt.Loader.dll` checks the runtime of the running Revit process. Updating or rolling back Revit within that year needs no change to Drive-It. Each payload uses its own year's Revit API.
 
-| Revit | Add-in manifest | Add-in build |
+| Revit | Runtime | Build under `%LOCALAPPDATA%\DriveIt\app\addin` |
 |---|---|---|
-| 2026 | `%APPDATA%\Autodesk\Revit\Addins\2026\DriveIt.addin` | `%LOCALAPPDATA%\DriveIt\app\addin\2026` (.NET 8) |
-| 2027 | `%APPDATA%\Autodesk\Revit\Addins\2027\DriveIt.addin` | `%LOCALAPPDATA%\DriveIt\app\addin\2027` (.NET 10) |
+| 2026 through 2026.4.x | .NET 8 | `2026\net8` |
+| 2026.5 and later 2026 updates | .NET 10 | `2026\net10` |
+| 2027 | .NET 10 | `2027` |
+
+There is one manifest per year at `%APPDATA%\Autodesk\Revit\Addins\<year>\DriveIt.addin`. Leave each runtime folder in place.
 
 For a source build, install:
 
@@ -23,13 +26,13 @@ For a source build, install:
 
 Revit is required to use the add-in, but not to run the Node.js tests or compile the project. Revit API references resolve from NuGet.
 
-## Windows (MSI)
+## Windows setup
 
-Download the MSI from the [latest release](https://github.com/jedbjorn/drive-it/releases/latest) and follow the [installation steps](../README.md#install). Once you restart your client, [check which Revit project it can see](https://designs-os.com/revit-mcp-server/#first-connection).
+Close Revit and download `DriveIt-<version>.exe` from the [latest release](https://github.com/jedbjorn/drive-it/releases/latest) and follow the [installation steps](../README.md#install). Once you restart your client, [check which Revit project it can see](https://designs-os.com/revit-mcp-server/#first-connection).
 
 Drive-It is a companion of [RST](https://github.com/jedbjorn/rst-c): RST's tray can install Drive-It and keep it up to date from full releases. Drive-It does not need RST, and works the same however it was installed. It appears in Settings > Apps as **Drive-It**.
 
-The MSI registers Drive-It with every supported MCP client it finds for your Windows user, and leaves everything else in their configuration unchanged:
+The EXE includes the same MSI used by RST. It registers Drive-It with every supported MCP client it finds for your Windows user, and leaves everything else in their configuration unchanged:
 
 | Client | Detected by | Configuration written |
 |---|---|---|
@@ -42,7 +45,7 @@ Before changing a client file, the installer saves a copy next to it as `<file>.
 
 To remove Drive-It, uninstall it from Settings > Apps. This removes the application, the Revit 2026 and 2027 add-in registrations, the Start Menu shortcut, and the `drive-it` entries it added to Claude and Codex. Your workspace selection and run receipts in `%LOCALAPPDATA%\DriveIt` are kept.
 
-For an unattended install, upgrade, or removal, use the same command lines RST's tray uses; each exits `0` on success and never asks for a reboot:
+For a silent install, run `DriveIt-<version>.exe /quiet`. For unattended install, upgrade or removal through Windows Installer, use the companion MSI as RST does.
 
 ```powershell
 msiexec /i DriveIt-<version>.msi /qn /norestart MSIRESTARTMANAGERCONTROL=Disable
@@ -89,16 +92,9 @@ From a source checkout, run these commands in PowerShell with Revit closed:
 
 ```powershell
 npm ci
-dotnet build src/DriveIt.Revit -c Release
-
-# One build per Revit year: 2026 is net8.0-windows, 2027 is net10.0-windows.
-foreach ($target in @(@{ Year = "2026"; Framework = "net8.0-windows" }, @{ Year = "2027"; Framework = "net10.0-windows" })) {
-  $build = "src/DriveIt.Revit/bin/Release/$($target.Framework)"
-  $addins = Join-Path $env:APPDATA "Autodesk/Revit/Addins/$($target.Year)"
-  New-Item -ItemType Directory -Force "$addins/DriveIt" | Out-Null
-  Copy-Item "$build/DriveIt.Revit.dll", "$build/DriveIt.UI.dll", "$build/DriveIt.Core.dll" "$addins/DriveIt/"
-  Copy-Item "$build/DriveIt.addin" "$addins/"
-}
+# Use an empty output directory.
+./installer/Build-DriveItAddins.ps1 -OutputPath "$PWD/artifacts/addins"
+./installer/Stage-DriveItAddins.ps1 -Source "$PWD/artifacts/addins" -Destination "$env:APPDATA/Autodesk/Revit/Addins"
 ```
 
 Tagged releases also provide the compiled add-ins and MCP server as `DriveIt-<version>.zip`, with checksums for every asset in `SHA256SUMS.txt`. Extract the bundle, run `npm ci --omit=dev` in its directory, then copy the contents of its `2026` or `2027` folder (`DriveIt.addin` and the `DriveIt` folder) into `%APPDATA%\Autodesk\Revit\Addins\<year>` for that year.

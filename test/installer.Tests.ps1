@@ -79,12 +79,15 @@ $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
 Assert-InstallerTest ($shortcut.TargetPath -eq $operatorExe) "The shortcut does not open the operator window: [$($shortcut.TargetPath) $($shortcut.Arguments)]."
 foreach ($year in $revitYears) {
     $build = Join-Path $InstallRoot "app\addin\$year"
-    Assert-InstallerTest ([IO.File]::Exists((Join-Path $build 'DriveIt.UI.dll'))) "The Revit $year add-in folder is missing the operator window library."
+    $assembly = if ($year -eq '2026') { 'DriveIt.Loader.dll' } else { 'DriveIt.Revit.dll' }
+    $entry = if ($year -eq '2026') { 'DesignsOS.Revit.RuntimeLoader' } else { 'DriveIt.Revit.App' }
     $addin = [xml](Get-Content -LiteralPath (Get-AddinPath $year) -Raw)
-    Assert-InstallerTest ($addin.RevitAddIns.AddIn.Assembly -eq (Join-Path $build 'DriveIt.Revit.dll')) "The Revit $year add-in manifest points to the wrong assembly: [$($addin.RevitAddIns.AddIn.Assembly)]."
+    Assert-InstallerTest ($addin.RevitAddIns.AddIn.FullClassName -ceq $entry) "Wrong Revit $year entry point."
+    Assert-InstallerTest ($addin.RevitAddIns.AddIn.Assembly -eq (Join-Path $build $assembly)) "The Revit $year add-in manifest points to the wrong assembly: [$($addin.RevitAddIns.AddIn.Assembly)]."
     $addinName = $addin.RevitAddIns.AddIn.SelectSingleNode('Name').InnerText
     Assert-InstallerTest ($addinName -ceq 'Drive-It') "The Revit $year add-in manifest is named '$addinName', not 'Drive-It'."
 }
+& (Join-Path $PSScriptRoot 'addin-payloads.Tests.ps1') -Root (Join-Path $InstallRoot 'app/addin')
 $addinHash = Get-AddinHash
 
 $env:DRIVE_IT_DATA_DIR = $InstallRoot
@@ -124,20 +127,22 @@ if ($null -ne $originalDotnet) {
 
 $failedRoot = Join-Path $FixtureDirectory 'failed-install'
 $failedMcp = Join-Path $FixtureDirectory 'failed-client.json'
-$missingNode = Join-Path $package 'app\runtimes\node\node.exe'
-Move-Item -LiteralPath $missingNode -Destination "$missingNode.missing"
-try {
-    $failed = $false
+foreach ($file in 'app\runtimes\node\node.exe', 'app\addin\2026\net10\DriveIt.Revit.dll') {
+    $missingPayload = Join-Path $package $file
+    Move-Item -LiteralPath $missingPayload -Destination "$missingPayload.missing"
     try {
-        & $installer -SourcePath $package -InstallRoot $failedRoot -McpConfigPath $failedMcp -NoLaunch | Out-Null
-    } catch {
-        $failed = $true
+        $failed = $false
+        try {
+            & $installer -SourcePath $package -InstallRoot $failedRoot -McpConfigPath $failedMcp -NoLaunch | Out-Null
+        } catch {
+            $failed = $true
+        }
+        Assert-InstallerTest $failed 'An incomplete package reported success.'
+        Assert-InstallerTest (-not [IO.File]::Exists($failedMcp)) 'A failed prerequisite emitted MCP configuration.'
+        Assert-InstallerTest ((Get-AddinHash) -eq $addinHash) 'A failed prerequisite changed add-in registration.'
+    } finally {
+        Move-Item -LiteralPath "$missingPayload.missing" -Destination $missingPayload
     }
-    Assert-InstallerTest $failed 'An incomplete package reported success.'
-    Assert-InstallerTest (-not [IO.File]::Exists($failedMcp)) 'A failed prerequisite emitted MCP configuration.'
-    Assert-InstallerTest ((Get-AddinHash) -eq $addinHash) 'A failed prerequisite changed add-in registration.'
-} finally {
-    Move-Item -LiteralPath "$missingNode.missing" -Destination $missingNode
 }
 
 # Spec #10: the default workspace and the two install modes. A second install with no root starts in

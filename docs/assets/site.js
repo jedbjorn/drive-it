@@ -1,22 +1,24 @@
-// Download buttons: point them at the newest MSI. Its file name carries the version, so there is no
+// Download buttons: point them at the latest Windows setup. Its file name carries the version, so there is no
 // fixed "latest" address. Until GitHub answers, or if it does not, they open the latest release page.
 (() => {
-  const links = document.querySelectorAll('[data-msi]');
+  const links = document.querySelectorAll('[data-installer]');
   const note = document.querySelector('[data-release-note]');
 
   fetch('https://api.github.com/repos/jedbjorn/drive-it/releases/latest')
     .then((response) => (response.ok ? response.json() : Promise.reject(new Error(response.status))))
     .then((release) => {
-      const msi = release.assets.find((asset) => asset.name.endsWith('.msi'));
-      if (!msi) {
+      const version = release.tag_name.replace(/^v/, '');
+      const setup = release.assets.find((asset) => asset.name === `DriveIt-${version}.exe`)
+        ?? release.assets.find((asset) => asset.name === `DriveIt-${version}.msi`);
+      if (!setup) {
         return;
       }
 
       links.forEach((link) => {
-        link.href = msi.browser_download_url;
+        link.href = setup.browser_download_url;
       });
       if (note) {
-        note.textContent = `${release.name} · ${Math.round(msi.size / 1048576)} MB`;
+        note.textContent = `${release.name} · ${Math.round(setup.size / 1048576)} MB`;
         note.hidden = false;
       }
     })

@@ -2,8 +2,8 @@
 
   <!--
     DriveIt.Operator.exe: the Start Menu host of the operator window (DriveIt.UI). Framework-
-    dependent on the Windows Desktop Runtime 8 or later (Revit 2026 installs 8, Revit 2027 installs
-    10; Install-DriveIt.ps1 checks for one). RollForward=Major lets 10 run it when 8 is absent, so a
+    dependent on the Windows Desktop Runtime 8 or later (Revit 2026 installs 8 or 10, Revit 2027
+    installs 10; Install-DriveIt.ps1 checks for one). RollForward=Major lets 10 run it when 8 is absent, so a
     computer with Revit 2027 alone needs nothing more (spec #22 R6; CI runs its self-test on .NET 10
     alone, test/operator-runtime.Tests.ps1). The package publishes it to app\operator, so the window
     finds app\runtimes\node and app\server\operator.js one folder up, as the add-in does from

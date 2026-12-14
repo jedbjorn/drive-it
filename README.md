@@ -28,7 +28,7 @@ purpose: MCP server and Revit add-in
 
 **[Project website →](https://drive-it.designs-os.com/)**
 
-Drive-It connects a Model Context Protocol (MCP) client to Autodesk Revit 2026 or Revit 2027 through a small Node.js server and a native Revit add-in. Drive-It is in early development. The Windows alpha MSI is the recommended way to install it; the script installer, source build, and release bundle remain available.
+Drive-It connects a Model Context Protocol (MCP) client to Autodesk Revit 2026 or Revit 2027 through a small Node.js server and a native Revit add-in. Drive-It is in early development. Use the Windows setup EXE for a per-user install. The MSI, script installer, source build and release bundle remain available.
 
 ## Capabilities
 
@@ -44,7 +44,7 @@ Drive-It connects a Model Context Protocol (MCP) client to Autodesk Revit 2026 o
 - **Receipts and run history.** Every run leaves a durable receipt: its changes, affected elements and files, checks, and outcome. A retried request returns its original receipt instead of repeating the work ([Workspace and outside-root decisions](https://github.com/jedbjorn/drive-it/blob/main/docs/how-it-works.md#workspace-and-outside-root-decisions)).
 - **A workspace boundary.** Work inside the workspace folder needs no prompt. A write outside it waits for your one-time approval in the Drive-It window ([Workspace and outside-root decisions](https://github.com/jedbjorn/drive-it/blob/main/docs/how-it-works.md#workspace-and-outside-root-decisions)).
 - **The Drive-It window.** You can open it from the Start Menu or from Revit's Add-Ins tab. Use it to pick the workspace, approve or deny requests, browse run history, and review staged dry runs. Its settings cover the script time limit, Require dry run, and **Detect agents** ([The Drive-It window](https://github.com/jedbjorn/drive-it/blob/main/docs/install.md#the-drive-it-window)).
-- **A one-step install.** A signed, per-user MSI that needs no administrator account brings its own Node.js and Python runtimes and registers Drive-It with Claude Desktop, Claude Code, Codex CLI and the ChatGPT desktop app ([Install](https://github.com/jedbjorn/drive-it/blob/main/docs/install.md)).
+- **A one-step install.** A per-user installer that needs no administrator account brings its own Node.js and Python runtimes and registers Drive-It with Claude Desktop, Claude Code, Codex CLI and the ChatGPT desktop app ([Install](https://github.com/jedbjorn/drive-it/blob/main/docs/install.md)).
 - **Dev Mode.** An administrator-installed mode with every guardrail off, for driving Revit on a disposable VM over SSH ([Dev Mode](https://github.com/jedbjorn/drive-it/blob/main/docs/dev-mode.md)).
 
 ## MCP tools
@@ -103,9 +103,9 @@ The [install guide](https://github.com/jedbjorn/drive-it/blob/main/docs/install.
 
 ## Install
 
-### Windows (MSI)
+### Windows setup
 
-1. Download `DriveIt-<version>.msi` from the [latest release](https://github.com/jedbjorn/drive-it/releases/latest) and run it. It is a per-user install and needs no administrator account, and it needs Autodesk Revit 2026 or 2027 on the computer. It installs the add-in for both years, so a Revit year you install later finds Drive-It already in place. Releases are digitally signed by **AnJ Arch-Tech LLC**, the company behind Designs/OS. To check, right-click the MSI and choose **Properties › Digital Signatures**.
+1. Close Revit and run `DriveIt-<version>.exe` from the [latest release](https://github.com/jedbjorn/drive-it/releases/latest). You need Revit 2026 or 2027 on your computer. Setup registers both years for your account without administrator rights. Revit 2026 automatically loads the .NET 8 build through 2026.4 and the .NET 10 build from 2026.5 onward, even if you update Revit later. Revit 2027 uses its own .NET 10 build. Check the publisher **AnJ Arch-Tech LLC** under **Properties › Digital Signatures**.
 2. Start Revit 2026 or 2027. Each Revit asks about the Drive-It add-in the first time; choose **Always Load**.
 3. Open **Drive-It** from the Start Menu, or click **Drive-It** in the **Drive-It** panel on Revit's **Add-Ins** tab. Your workspace starts as `C:\DriveIt\default`; choose another folder there if you want one.
 4. Restart Claude, ChatGPT or Codex so it picks up the new `drive-it` MCP server. In the ChatGPT desktop app, Drive-It's tools are available in Codex and Work mode, not in plain Chat.
