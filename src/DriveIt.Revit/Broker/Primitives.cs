@@ -102,13 +102,12 @@ public sealed partial class DocumentDispatcher
     /// </summary>
     private DocumentState ActiveDocument(UIApplication application, BrokerResponse response)
     {
-        var open = OpenDocuments(application).Where(document => !document.IsLinked)
-            .Select(document => (Document: document, State: Register(document))).ToList();
+        var open = OpenDocumentRows(application);
         var active = application.ActiveUIDocument?.Document;
         if (active is null || active.IsLinked)
         {
             var listed = open.Count == 0 ? "No document is open."
-                : $"Open documents: {string.Join(", ", open.Select(item => $"'{item.Document.Title}' uniqueId {item.State.Id}"))}; pass document {{\"uniqueId\": ...}} to target one.";
+                : $"Open documents: {string.Join(", ", open.Select(item => $"'{item.Title}' uniqueId {item.UniqueId}"))}; pass document {{\"uniqueId\": ...}} to target one.";
             throw new RequestRejectedException("no_active_document", $"No document is active in Revit's window. {listed}");
         }
 
@@ -122,14 +121,7 @@ public sealed partial class DocumentDispatcher
             ["name"] = view.Name,
             ["viewType"] = view.ViewType.ToString(),
         };
-        receipt.OpenDocuments = open.Select(item => new OpenDocumentReceipt
-        {
-            UniqueId = item.State.Id,
-            Title = item.Document.Title,
-            Path = CanonicalDocumentPath(item.Document),
-            Kind = DocumentKind(item.Document),
-            IsActive = item.Document.Equals(active),
-        }).ToList();
+        receipt.OpenDocuments = open;
         response.Document = receipt;
         response.Checks.Add(IdentityCheck(state));
         return state;

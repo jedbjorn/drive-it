@@ -15,7 +15,7 @@ internal sealed class DryRunChanges(Document document)
 {
     public Document Document { get; } = document;
     public string Title { get; } = document.Title;
-    public string? Path { get; } = string.IsNullOrWhiteSpace(document.PathName) ? null : document.PathName;
+    public string? Path { get; } = DocumentPath.From(document).ForRead();
     public HashSet<long> Added { get; } = [];
     public HashSet<long> Modified { get; } = [];
     public HashSet<long> Deleted { get; } = [];
@@ -61,6 +61,7 @@ public sealed class DryRunImage
 
 public sealed class DryRunDocument
 {
+    public string? UniqueId { get; set; }
     public string Title { get; set; } = "";
     public string? Path { get; set; }
     public string Kind { get; set; } = "";
@@ -73,7 +74,8 @@ public sealed class DryRunDocument
 /// </summary>
 internal static class DryRunImages
 {
-    public static List<DryRunImage> Export(UIApplication application, IReadOnlyList<DryRunChanges> changed, JsonObject export, DateTimeOffset deadline)
+    public static List<DryRunImage> Export(UIApplication application, DocumentDispatcher dispatcher,
+        IReadOnlyList<DryRunChanges> changed, JsonObject export, DateTimeOffset deadline)
     {
         var targets = Strings(export["targets"]);
         var pixelSize = export["pixelSize"] is JsonValue size && size.TryGetValue<int>(out var pixels) ? pixels : 1024;
@@ -82,7 +84,7 @@ internal static class DryRunImages
         {
             if (images.Count >= targets.Count)
                 break;
-            images.Add(ExportOne(id, () => Named(application, changed, id), targets[images.Count], pixelSize, deadline));
+            images.Add(ExportOne(dispatcher, id, () => Named(application, changed, id), targets[images.Count], pixelSize, deadline));
         }
         if (export["createdViews"] is JsonValue created && created.TryGetValue<bool>(out var withCreated) && withCreated)
         {
@@ -90,7 +92,8 @@ internal static class DryRunImages
             {
                 if (images.Count >= targets.Count)
                     break;
-                images.Add(ExportOne(view.Id.Value.ToString(CultureInfo.InvariantCulture), () => (document, view), targets[images.Count], pixelSize, deadline));
+                images.Add(ExportOne(dispatcher, view.Id.Value.ToString(CultureInfo.InvariantCulture),
+                    () => (document, view), targets[images.Count], pixelSize, deadline));
             }
         }
         return images;
@@ -99,7 +102,8 @@ internal static class DryRunImages
     private static List<string> Strings(JsonNode? node) =>
         node is JsonArray array ? array.Select(item => item is JsonValue value && value.TryGetValue<string>(out var text) ? text : "").ToList() : [];
 
-    private static DryRunImage ExportOne(string id, Func<(Document Document, View View)> resolve, string target, int pixelSize, DateTimeOffset deadline)
+    private static DryRunImage ExportOne(DocumentDispatcher dispatcher, string id, Func<(Document Document, View View)> resolve,
+        string target, int pixelSize, DateTimeOffset deadline)
     {
         var image = new DryRunImage { ViewId = id, TargetPath = target };
         var timer = Stopwatch.StartNew();
@@ -113,8 +117,9 @@ internal static class DryRunImages
             image.ViewType = view.ViewType.ToString();
             image.Document = new DryRunDocument
             {
+                UniqueId = dispatcher.DocumentId(document),
                 Title = document.Title,
-                Path = string.IsNullOrWhiteSpace(document.PathName) ? null : document.PathName,
+                Path = DocumentPath.From(document).ForRead(),
                 Kind = document.IsFamilyDocument ? "rfa" : "rvt",
             };
             DocumentDispatcher.RequireCapturable(view);

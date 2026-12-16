@@ -28,8 +28,8 @@ export const SAFETY_AND_ABILITY = [
 // Spec #28 "Model Guidance": the words are the contract, each within its limit (MODEL_GUIDANCE_LIMITS).
 export const DOCUMENTS_GUIDANCE = "Documents: get_revit_session lists the open documents and marks the one in Revit's window. When the user names what to work on, read the list then, tell them the titles, and pass those uniqueIds as targets on every execute_script of the task (and as document on capture_revit_view). A run changes only its targets and the documents it opens or creates, whatever window the user switches to.";
 export const TARGETS_DESCRIPTION = "Open documents this run may change: uniqueIds from get_revit_session's openDocuments. The first is the script's current document; revit.targets lists them all. Reads, and documents the script opens or creates, need none. Changing, saving or closing any other document fails with document_not_targeted.";
-export const DOCUMENT_DESCRIPTION = "One target as {uniqueId} or {path}; the same as a one-item targets. Give one or the other.";
-export const OPEN_DOCUMENTS_DESCRIPTION = "and openDocuments: each open document's uniqueId, title, path, kind and isActive (shown in Revit's window now); null if Revit is busy";
+export const DOCUMENT_DESCRIPTION = "One target as {uniqueId} or a filesystem {path}; the same as a one-item targets.";
+export const OPEN_DOCUMENTS_DESCRIPTION = "and openDocuments: uniqueId, title, local path (null if unavailable), kind and isActive for each open document; null if busy or unreadable";
 export const TARGETS_REFERENCE = "The run's targets in order, each {uniqueId, title, path, kind}; the first is the current document. Loop over it instead of naming a document in a saved script.";
 export const ACTIVE_DOCUMENT_NOTE = "It reports what is in Revit's window at this moment; it does not add a target.";
 export const MODEL_GUIDANCE_LIMITS = Object.freeze([
@@ -72,13 +72,13 @@ function withDocument(args) {
 }
 
 const revitOperations = {
-  open_document: [withDocument({ path: "Required: RVT or RFA model file path", kind: "Optional: rvt or rfa; inferred from the path" }), "Opened document identity", "Opens an existing RVT or RFA document"],
+  open_document: [withDocument({ path: "Required: RVT or RFA filesystem path", kind: "Optional: rvt or rfa; inferred from the path" }), "Opened document identity", "Opens an existing RVT or RFA document from the filesystem. Use the uniqueId to read or edit an already-open cloud model."],
   create_document: [withDocument({ templatePath: "Required: RTE or RFT template path matching kind", kind: "Required: rvt or rfa" }), "Created unsaved document identity", "Creates an unsaved RVT or RFA document from a template; use save_as_document to choose its file path"],
   read_document: [withDocument({}), "Document snapshot", "Reads the selected document without model changes"],
-  save_document: [withDocument({}), "Saved document identity", "Saves the selected document to its existing path; unsaved documents require save_as_document"],
-  save_as_document: [withDocument({ destinationPath: "Required: Destination RVT or RFA path matching the document kind", overwrite: "Optional: Boolean; replace an existing destination only when true (default false)" }), "Saved document identity; the document handle is retained", "Saves the selected document to destinationPath and retains its identity"],
+  save_document: [withDocument({}), "Saved document identity", "Saves a filesystem model to its existing path; unsaved documents require save_as_document. Manage cloud saves in Revit."],
+  save_as_document: [withDocument({ destinationPath: "Required: Destination RVT or RFA filesystem path matching the document kind", overwrite: "Optional: Boolean; replace an existing destination only when true (default false)" }), "Saved document identity; the document handle is retained", "Saves a local or unsaved model to destinationPath and retains its identity"],
   close_document: [withDocument({}), "Closed document identity", "Closes the selected document without saving additional changes"],
-  delete_document: [withDocument({}), "Deleted file observation", "Closes the selected saved document without saving additional changes, then deletes its current file"],
+  delete_document: [withDocument({}), "Deleted file observation", "Closes the selected saved document without saving additional changes, then deletes its current file. Requires a filesystem model."],
   create_level: [withDocument({ name: "Required: Level name", elevation: "Required: Finite elevation in Revit internal units" }), "Created element identity", "Creates a level in an RVT model transaction"],
   create_wall: [withDocument({ start: "Required: {x, y, z} finite start point in Revit internal units", end: "Required: {x, y, z} finite, distinct end point in Revit internal units", baseLevelId: "Required: Element id of an existing level", height: "Required: Positive finite wall height in Revit internal units" }), "Created element identity", "Creates a wall in an RVT model transaction"],
   create_3d_view: [withDocument({ name: "Optional: Unique 3D view name; Revit names the view when omitted" }), "createdViews: [{id, name, type}] in the response and the execute_script receipt; pass id to capture_revit_view as viewId", "Creates an isometric 3D view in an RVT or RFA model transaction; families where Revit allows no 3D view, such as annotation families, fail with view_creation_not_allowed"],

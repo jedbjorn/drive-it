@@ -64,7 +64,7 @@ const VIEW = { viewId: "312", viewUniqueId: "abc-312", viewName: "Level 1", view
 const DOCUMENT = { uniqueId: "doc-handle", title: "Tower", path: "C:\\models\\tower.rvt", kind: "rvt", isReadOnly: false };
 
 /** Plays the add-in: writes a PNG at the server's target and answers like ViewCapture.cs. */
-function fakeBroker({ bytes = png(64, 48), envelopes = [], respond, receipt = {} } = {}) {
+function fakeBroker({ bytes = png(64, 48), envelopes = [], respond, receipt = {}, document = DOCUMENT } = {}) {
   return async (processId, envelope, options = {}) => {
     envelopes.push({ processId, envelope, options });
     // Like executeBroker: the pipe greeting of this connection names the Revit version.
@@ -75,7 +75,7 @@ function fakeBroker({ bytes = png(64, 48), envelopes = [], respond, receipt = {}
       id: envelope.id,
       type: "view.capture",
       status: "succeeded",
-      document: DOCUMENT,
+      document,
       capture: {
         ...VIEW,
         pixelSize: envelope.capture.pixelSize,
@@ -121,6 +121,25 @@ async function connected(t, options) {
 function capture(client, args = {}) {
   return client.callTool({ name: "capture_revit_view", arguments: { purpose: "Check the floor plan", ...args } });
 }
+
+test("capture addresses an open cloud document by id and records its null path", async (t) => {
+  const launchRoot = await base(t, "cloud-capture");
+  const envelopes = [];
+  const document = { uniqueId: "cloud-id", title: "Tower", kind: "rvt" };
+  const { client } = await connected(t, { launchRoot, brokerExecutor: fakeBroker({ document, envelopes }) });
+
+  const result = await capture(client, { document: { uniqueId: document.uniqueId }, viewId: 312 });
+  assert.ok(!result.isError, result.content[0].text);
+  assert.deepEqual(envelopes[0].envelope.document, { uniqueId: document.uniqueId, path: null });
+  assert.deepEqual(result.structuredContent.document, { ...document, path: null });
+  const sidecar = JSON.parse(await readFile(path.join(launchRoot, result.structuredContent.sidecarPath), "utf8"));
+  assert.deepEqual(sidecar.document, result.structuredContent.document);
+
+  const bad = await capture(client, { document: { path: "Autodesk Docs://project/Tower.rvt" }, viewId: 312 });
+  assert.ok(bad.isError);
+  assert.match(bad.content[0].text, /filesystem path/);
+  assert.equal(envelopes.length, 1);
+});
 
 async function listTree(directory) {
   if (!existsSync(directory)) return [];

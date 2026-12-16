@@ -33,4 +33,12 @@
     <ProjectReference Include="..\..\src\DriveIt.Core\DriveIt.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Compile the broker's path and identity rules with a Revit Document double for portable tests. -->
+    <Compile Include="../../src/DriveIt.Revit/Broker/Contracts.cs" Link="Broker/Contracts.cs" />
+    <Compile Include="../../src/DriveIt.Revit/Broker/DocumentAccess.cs" Link="Broker/DocumentAccess.cs" />
+    <Compile Include="../../src/DriveIt.Revit/Broker/WorkspacePolicy.cs" Link="Broker/WorkspacePolicy.cs" />
+    <Compile Include="../../src/DriveIt.Revit/Bridge/RequireDryRun.cs" Link="Broker/RequireDryRun.cs" />
+  </ItemGroup>
+
 </Project>

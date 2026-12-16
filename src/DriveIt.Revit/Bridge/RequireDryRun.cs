@@ -1,5 +1,6 @@
 using Autodesk.Revit.DB;
 using DriveIt.Revit.Broker;
+using static DriveIt.Revit.Broker.DocumentIdentity;
 
 namespace DriveIt.Revit.Bridge;
 
@@ -25,20 +26,29 @@ internal static class RequireDryRunRules
     /// A real run's first transaction on a document while the setting is on (D12). An unrehearsed run changes nothing; a
     /// rehearsed one changes only the documents its dry run changed and the documents it created itself (D8).
     /// </summary>
-    public static void RequireRehearsed(RequireDryRunGuard guard, string runId, Document document)
+    public static void RequireRehearsed(RequireDryRunGuard guard, string runId, Document document, string uniqueId)
     {
         if (!guard.Rehearsed)
             throw Unrehearsed(document);
         if (RunDocuments.IsOwn(runId, document))
             return;
-        var path = string.IsNullOrWhiteSpace(document.PathName) ? null : document.PathName;
-        if (guard.Documents?.Any(rehearsed => rehearsed.Title == document.Title
-                && string.Equals(rehearsed.Path, path, StringComparison.OrdinalIgnoreCase)) == true)
+        if (guard.Documents?.Any(rehearsed => Matches(rehearsed, document, uniqueId)) == true)
             return;
         throw new RequestRejectedException(Required,
             $"Require dry run is on and this run's dry run did not change {document.Title}, so changing it is refused: {document.Title} was not changed. "
             + "A dry run rehearses only the documents it changed. Check which document the call reaches (it may not be the one shown in Revit's window now), "
             + "dry-run the same call on it, compare the result with the request, then run the same call again without dryRun.");
+    }
+
+    internal static bool Matches(RehearsedDocument rehearsed, Document document, string uniqueId)
+    {
+        if (rehearsed.UniqueId is not null)
+            return rehearsed.UniqueId == uniqueId;
+
+        // Older receipts carry only title and raw path. A pathless receipt cannot identify an open instance.
+        var path = DocumentPath.From(document);
+        return rehearsed.Title == document.Title && path.ForRead() is not null
+            && string.Equals(rehearsed.Path, path.PathName, StringComparison.OrdinalIgnoreCase);
     }
 
     public static RequestRejectedException Unrehearsed(Document document) => new(Required,
@@ -79,27 +89,13 @@ internal static class RunDocuments
     public static bool IsOwn(string runId, Document document)
     {
         lock (Own)
-            return Own.Any(entry => entry.Created && entry.RunId == runId && Same(entry.Document, document));
+            return Own.Any(entry => entry.Created && entry.RunId == runId && SameDocument(entry.Document, document));
     }
 
     /// <summary>Spec #28: the run created this document or opened it by path.</summary>
     public static bool BelongsTo(string runId, Document document)
     {
         lock (Own)
-            return Own.Any(entry => entry.RunId == runId && Same(entry.Document, document));
-    }
-
-    private static bool Same(Document left, Document right)
-    {
-        if (ReferenceEquals(left, right))
-            return true;
-        try
-        {
-            return left.IsValidObject && right.IsValidObject && left.Equals(right);
-        }
-        catch (Exception)
-        {
-            return false;
-        }
+            return Own.Any(entry => entry.RunId == runId && SameDocument(entry.Document, document));
     }
 }

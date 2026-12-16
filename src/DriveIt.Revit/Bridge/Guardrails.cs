@@ -40,11 +40,13 @@ internal static class Guardrails
     ];
 
     /// <summary>
-    /// Calls that leave the Revit session and cannot be rolled back: synchronize with central, reload latest and print
+    /// Calls that leave the Revit session and cannot be rolled back: cloud saves, synchronize with central, reload latest and print
     /// (spec #16 "Calls Refused", flag #28). Every Revit 2026 and 2027 API member that does one of these.
     /// </summary>
     private static readonly (Type Owner, string Member, string Action)[] LeaveTheSession =
     [
+        (typeof(Document), "SaveCloudModel", "save the cloud model"),
+        (typeof(Document), "SaveAsCloudModel", "save the model to the cloud"),
         (typeof(Document), "SynchronizeWithCentral", "synchronize with central"),
         (typeof(Document), "ReloadLatest", "reload latest"),
         (typeof(Document), "Print", "print"),
@@ -56,7 +58,8 @@ internal static class Guardrails
     /// Document calls that need the run's transaction group closed first, as the built-in save and close close it. Only a
     /// Dev Mode script reaches them directly; the bridge then keeps what the run did to that document before the call.
     /// </summary>
-    private static readonly HashSet<string> CommitPoints = ["Save", "SaveAs", "SaveAsCloud", "Close", "SynchronizeWithCentral", "ReloadLatest"];
+    private static readonly HashSet<string> CommitPoints =
+        ["Save", "SaveAs", "SaveAsCloud", "SaveCloudModel", "SaveAsCloudModel", "Close", "SynchronizeWithCentral", "ReloadLatest"];
 
     /// <summary>Refuses a handle for anything but a Revit model API object or a standard collection of them; in Dev Mode any object gets one.</summary>
     public static void RequireAllowed(Type type)
