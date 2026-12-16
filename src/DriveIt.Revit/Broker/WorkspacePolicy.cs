@@ -1,9 +1,16 @@
+using System.Text.RegularExpressions;
 using DriveIt.Core.Mode;
 
 namespace DriveIt.Revit.Broker;
 
 public static class WorkspacePolicy
 {
+    // At least two characters before the colon distinguish a model scheme from a Windows drive.
+    // Revit display paths can contain spaces (Autodesk Docs), or just the scheme and colon.
+    private static readonly Regex ModelScheme = new(@"^\s*[a-z][a-z0-9+. -]+:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static bool IsNonFilePath(string? path) => path is not null && ModelScheme.IsMatch(path);
+
     /// <summary>
     /// An outside-root path needs a person's decision (policy_required) in standard; in Dev Mode (spec #10) every path
     /// is allowed and the check is skipped.
@@ -18,10 +25,15 @@ public static class WorkspacePolicy
         return root;
     }
 
-    public static string Canonicalize(string? path, string field)
+    public static string Canonicalize(string? path, string field) => Canonicalize(path, field, null);
+
+    internal static string Canonicalize(string? path, string field, Func<string, string?>? resolveLink)
     {
         if (string.IsNullOrWhiteSpace(path))
             throw new RequestRejectedException("invalid_path", $"{field} is required.");
+        if (IsNonFilePath(path))
+            throw new RequestRejectedException("unsupported_document_path",
+                $"{field} requires a filesystem path. Use the broker uniqueId to select an already-open model.");
 
         string fullPath;
         try
@@ -40,10 +52,11 @@ public static class WorkspacePolicy
         var current = root;
         var parts = fullPath[root.Length..].Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar,
             StringSplitOptions.RemoveEmptyEntries);
+        resolveLink ??= ResolveLink;
         foreach (var part in parts)
         {
             current = Path.Combine(current, part);
-            var target = ResolveLink(current);
+            var target = resolveLink(current);
             if (target is not null)
                 current = Path.GetFullPath(target);
         }

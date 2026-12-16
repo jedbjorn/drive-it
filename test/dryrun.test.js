@@ -50,12 +50,13 @@ const ACTIONS = [{
 // The add-in's side of a hold, as far as a dry run needs it: built-in levels and saves, empty transactions, and
 // hold.end. A dry-run hold refuses a save as HeldRun does, and ends with its images, actions and worksharing.
 class StubRevit {
-  constructor({ worksharing = null, exportError = null } = {}) {
+  constructor({ worksharing = null, exportError = null, exportDocument = DOCUMENT } = {}) {
     this.levels = ["Level 1"];
     this.opened = [];
     this.brokerCalls = [];
     this.worksharing = worksharing;
     this.exportError = exportError;
+    this.exportDocument = exportDocument;
   }
 
   opener() {
@@ -147,7 +148,7 @@ class StubHold {
           continue;
         }
         await writeFile(target, png(64, 48));
-        summary.images.push({ viewId, viewUniqueId: `u-${viewId}`, viewName: `View ${viewId}`, viewType: "FloorPlan", document: DOCUMENT, targetPath: target, fitDirection: "Horizontal" });
+        summary.images.push({ viewId, viewUniqueId: `u-${viewId}`, viewName: `View ${viewId}`, viewType: "FloorPlan", document: this.revit.exportDocument, targetPath: target, fitDirection: "Horizontal" });
       }
     }
     return summary;
@@ -406,7 +407,8 @@ with open(${JSON.stringify(path.join(root, "plain.txt"))}, "w") as handle:
 });
 
 test("named views are exported before the rollback and published with dryRun metadata; a view that fails does not fail the run", async (t) => {
-  const { runtime, revit, references } = await fixture(t, new StubRevit({ exportError: "40" }));
+  const exportDocument = { ...DOCUMENT, path: null };
+  const { runtime, revit, references } = await fixture(t, new StubRevit({ exportError: "40", exportDocument }));
   const receipt = await run(runtime, "revit.create_level(name='Inside', elevation=15)", { dryRun: { views: ["30", "40"], pixelSize: 512 } });
   assert.equal(receipt.status, "succeeded", receipt.error?.message);
   const request = revit.opened[0].endExtra.dryRun.export;
@@ -425,6 +427,7 @@ test("named views are exported before the rollback and published with dryRun met
   assert.equal(sidecar.runId, receipt.runId);
   assert.deepEqual(sidecar.relatedRunIds, [receipt.runId]);
   assert.equal(sidecar.view.id, "30");
+  assert.deepEqual(sidecar.document, exportDocument);
   assert.equal(sidecar.retention.retained, false);
   for (const target of request.targets) assert.equal(await exists(path.dirname(target)), false, "staging is removed");
 });

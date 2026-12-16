@@ -765,8 +765,10 @@ export class Runtime {
       && (summary.documents || []).every(document => document.state === "rolled_back");
     if (receipt.status === "succeeded" && summary?.outcome !== "rolled_back") this.holdEndedEarly(receipt, context, summary);
     if (failedDocuments.length) this.documentsFailed(receipt, failedDocuments);
-    // Spec #13 D12: what this dry run rehearses, as the add-in identifies a document (title and path).
-    receipt.changedDocuments = (summary?.documents || []).map(document => ({ title: document.title, path: document.path ?? null }));
+    // Keep the broker's open-instance identity for the rehearsal guard, even when there is no filesystem path.
+    receipt.changedDocuments = (summary?.documents || []).map(document => ({
+      title: document.title, path: document.path ?? null, ...(document.uniqueId ? { uniqueId: document.uniqueId } : {}),
+    }));
     if (receipt.status === "succeeded") receipt.actions = summary?.actions ?? [];
     if (summary?.worksharing?.length) receipt.worksharing = summary.worksharing;
     receipt.images = slots ? await this.publishDryRunImages(receipt, context, summary?.images ?? [], slots) : [];

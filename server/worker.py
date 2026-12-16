@@ -5,6 +5,7 @@ import io
 import json
 import math
 import os
+import re
 import stat as stat_module
 import sys
 import _thread
@@ -41,6 +42,8 @@ _dev_mode = False
 _dry_run = False
 # Require dry run is on and this real run was not rehearsed (spec #13 D11): workspace file writes are refused.
 _unrehearsed = False
+# Same model-scheme check as workspace.js, before abspath can erase the distinction.
+_model_scheme = re.compile(r"^\s*[a-z][a-z0-9+. -]+:", re.IGNORECASE | re.ASCII)
 
 # Modules generated scripts may import; everything else is denied. Pure-Python
 # modules are low risk to add. A native module must first be checked for file,
@@ -421,8 +424,11 @@ def _request(method, params):
     if not line:
         raise RuntimeError("Drive It disconnected from the Python worker.")
     response = json.loads(line)
-    if response.get("error"):
-        raise RuntimeError(response["error"].get("message", "Drive It request failed."))
+    error = response.get("error")
+    if error:
+        if method in ("broker.execute", "bridge.call") and error.get("code") == "unsupported_document_path":
+            raise RevitError({"status": "failed", "error": error})
+        raise RuntimeError(error.get("message", "Drive It request failed."))
     return response["result"]
 
 
@@ -842,7 +848,8 @@ class Revit:
         for operation in operations:
             arguments = dict(operation.get("arguments") or {})
             for key in ("path", "destinationPath", "templatePath"):
-                if isinstance(arguments.get(key), str):
+                # Leave model schemes intact for the server to reject before filesystem resolution.
+                if isinstance(arguments.get(key), str) and not _model_scheme.match(arguments[key].lstrip()):
                     arguments[key] = os.path.abspath(arguments[key])
             normalized.append({"type": operation["type"], "arguments": arguments})
         response = _request("broker.execute", {

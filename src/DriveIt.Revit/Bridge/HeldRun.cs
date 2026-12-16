@@ -7,6 +7,7 @@ using Autodesk.Revit.DB.Events;
 using Autodesk.Revit.UI;
 using DriveIt.Core.Bridge;
 using DriveIt.Revit.Broker;
+using static DriveIt.Revit.Broker.DocumentIdentity;
 
 namespace DriveIt.Revit.Bridge;
 
@@ -75,6 +76,7 @@ public sealed class HoldWarning
 /// <summary>One document the run changed: "committed", "rolled_back", "commit_failed" or "rollback_failed".</summary>
 public sealed class HoldDocument
 {
+    public string? UniqueId { get; set; }
     public string Title { get; set; } = "";
     public string? Path { get; set; }
     public string State { get; set; } = "";
@@ -552,11 +554,11 @@ internal sealed class HeldRun : IHeldDocuments
         // what its dry run changed (spec #13 D12).
         RequireTargeted(document, DocumentDispatcher.ChangeOperation);
         if (RequireDryRun is { } guard)
-            RequireDryRunRules.RequireRehearsed(guard, RunId, document);
+            RequireDryRunRules.RequireRehearsed(guard, RunId, document, dispatcher!.DocumentId(document));
         var entry = groups.FirstOrDefault(candidate => SameDocument(candidate.Document, document));
         if (entry is null)
         {
-            entry = new GroupEntry(document);
+            entry = new GroupEntry(document, DryRun ? dispatcher!.DocumentId(document) : null);
             groups.Add(entry);
         }
         var group = new TransactionGroup(document, GroupName);
@@ -662,10 +664,10 @@ internal sealed class HeldRun : IHeldDocuments
         recordingChanges = false;
         List<DryRunImage>? images = null;
         DryRunActions? actions = null;
-        if (DryRun && dryRunEvidence is not null && reason == "rolled_back" && application is not null)
+        if (DryRun && dryRunEvidence is not null && reason == "rolled_back" && application is not null && dispatcher is not null)
         {
             if (dryRunEvidence["export"] is JsonObject export)
-                images = Evidence("images", () => DryRunImages.Export(application, dryRunChanges, export, Deadline));
+                images = Evidence("images", () => DryRunImages.Export(application, dispatcher, dryRunChanges, export, Deadline));
             if (dryRunEvidence["actions"] is JsonValue wanted && wanted.TryGetValue<bool>(out var read) && read)
             {
                 actions = new DryRunActions(dryRunChanges, Deadline);
@@ -718,6 +720,7 @@ internal sealed class HeldRun : IHeldDocuments
             WarningsOmitted = warningsOmitted,
             Documents = groups.Select(entry => new HoldDocument
             {
+                UniqueId = entry.UniqueId,
                 Title = entry.Title,
                 Path = entry.Path,
                 State = entry.State,
@@ -821,21 +824,6 @@ internal sealed class HeldRun : IHeldDocuments
         ["error"] = new JsonObject { ["code"] = code, ["message"] = message },
     }.ToJsonString();
 
-    private static bool SameDocument(Document left, Document right)
-    {
-        if (ReferenceEquals(left, right))
-            return true;
-        try
-        {
-            return left.IsValidObject && right.IsValidObject && (left.Equals(right)
-                || (left.Title == right.Title && left.PathName == right.PathName && left.IsFamilyDocument == right.IsFamilyDocument));
-        }
-        catch (Exception)
-        {
-            return false;
-        }
-    }
-
     private sealed class Committing(Document document)
     {
         public Document Document { get; } = document;
@@ -844,11 +832,12 @@ internal sealed class HeldRun : IHeldDocuments
         public List<long> Deleted { get; } = [];
     }
 
-    private sealed class GroupEntry(Document document)
+    private sealed class GroupEntry(Document document, string? uniqueId)
     {
         public Document Document { get; } = document;
+        public string? UniqueId { get; } = uniqueId;
         public string Title { get; } = document.Title;
-        public string? Path { get; } = string.IsNullOrWhiteSpace(document.PathName) ? null : document.PathName;
+        public string? Path { get; } = DocumentPath.From(document).ForRead();
         public TransactionGroup? Group { get; set; }
         public bool CommitPoint { get; set; }
         public string State { get; set; } = "committed";

@@ -40,7 +40,7 @@ function addIn({ busy = false } = {}) {
 }
 
 // Revit's side of a run: every built-in batch and every hold, recorded.
-function stubRevit() {
+function stubRevit(changedDocument = targetOf(OPEN[1])) {
   const batches = [];
   const holds = [];
   return {
@@ -62,7 +62,7 @@ function stubRevit() {
           if (message.call.op === "tx.commit") return { status: "succeeded", value: { name: "Add level", document: "Annex.rvt", documentKey: "d1", added: [101], changed: [], deleted: [], totals: { added: 1, changed: 0, deleted: 0 }, truncated: false } };
           return { status: "succeeded", value: { $h: 1, type: "Autodesk.Revit.DB.Document" } };
         },
-        end: async outcome => ({ outcome: outcome === "commit" ? "committed" : "rolled_back", ms: 1, calls: hold.sent.length, warnings: [], documents: [{ title: "Annex.rvt", path: "C:\\Models\\Annex.rvt", state: outcome === "commit" ? "committed" : "rolled_back" }] }),
+        end: async outcome => ({ outcome: outcome === "commit" ? "committed" : "rolled_back", ms: 1, calls: hold.sent.length, warnings: [], documents: [{ uniqueId: changedDocument.uniqueId, title: changedDocument.title, path: changedDocument.path, state: outcome === "commit" ? "committed" : "rolled_back" }] }),
       };
       holds.push(hold);
       return hold;
@@ -70,12 +70,12 @@ function stubRevit() {
   };
 }
 
-async function fixture(t, { busy = false, mode } = {}) {
+async function fixture(t, { busy = false, mode, changedDocument } = {}) {
   const base = await realpath(await mkdtemp(path.join(tmpdir(), "drive-it-targets-")));
   const root = path.join(base, "workspace");
   await mkdir(root);
   t.after(() => rm(base, { recursive: true, force: true }));
-  const revit = stubRevit();
+  const revit = stubRevit(changedDocument);
   const documents = addIn({ busy });
   const runtime = new Runtime({
     dataDir: path.join(base, "data"),
@@ -196,6 +196,57 @@ test("AC-8 (server): targets join the fingerprint only when given; a dry run and
   assert.equal(real.rehearsedBy, dry.runId);
   const elsewhere = await run(runtime, { source, targets: ["c-3"] });
   assert.equal(elsewhere.rehearsedBy, null, "a dry run of B rehearses no run of C");
+});
+
+test("a cloud id with no filesystem path survives the worker, bridge, dry run and rehearsal guard", async (t) => {
+  const cloud = targetOf(OPEN[2]);
+  const { runtime, revit } = await fixture(t, { changedDocument: cloud });
+  await runtime.settings.setRequireDryRun("on");
+  const { client: mcp } = await client(t, { runtime });
+  const arguments_ = {
+    processId: 123, displayName: "Cloud target", targets: [cloud.uniqueId, OPEN[0].uniqueId],
+    source: `revit.document()
+revit.create_level(name="L3", elevation=24)
+result = revit.targets[0]`,
+  };
+  const dryResponse = await mcp.callTool({ name: "execute_script", arguments: { ...arguments_, dryRun: true } });
+  assert.ok(!dryResponse.isError, dryResponse.content.at(-1).text);
+  const dry = dryResponse.structuredContent;
+  assert.equal(dry.status, "succeeded", JSON.stringify(dry.error));
+  assert.equal(dry.rolledBack, true);
+  assert.deepEqual(dry.result, cloud);
+  assert.deepEqual(dry.targets, [cloud, targetOf(OPEN[0])]);
+  assert.deepEqual(dry.changedDocuments, [{ uniqueId: cloud.uniqueId, title: cloud.title, path: null }]);
+  const selected = { uniqueId: cloud.uniqueId, path: null };
+  assert.deepEqual(revit.holds[0].sent.find(message => message.call?.op === "document").call.document, selected);
+  assert.deepEqual(revit.holds[0].sent.find(message => message.type === "model.execute").document, selected);
+
+  const realResponse = await mcp.callTool({ name: "execute_script", arguments: arguments_ });
+  assert.ok(!realResponse.isError, realResponse.content.at(-1).text);
+  const real = realResponse.structuredContent;
+  assert.equal(real.status, "succeeded", JSON.stringify(real.error));
+  assert.equal(real.rehearsedBy, dry.runId);
+  assert.deepEqual(revit.holds[1].options.requireDryRun, { rehearsed: true, documents: dry.changedDocuments });
+});
+
+test("model identifiers are rejected before target lookup or filesystem broker operations", async (t) => {
+  const { runtime, revit, documents } = await fixture(t);
+  const byPath = await run(runtime, { document: { path: "Autodesk Docs://project/Tower.rvt" } });
+  assert.equal(byPath.status, "failed");
+  assert.equal(byPath.error.code, "unsupported_document_path");
+  assert.equal(documents.requests.length, 0);
+
+  for (const [type, field, value] of [
+    ["open_document", "path", "Autodesk Docs://project/Tower.rvt"],
+    ["open_document", "path", "Autodesk Docs:"],
+    ["save_as_document", "destinationPath", "RSN://server/Tower.rvt"],
+  ]) {
+    const source = `revit.execute([{"type": "${type}", "arguments": {"${field}": "${value}"}}])`;
+    const receipt = await run(runtime, { source });
+    assert.equal(receipt.status, "failed");
+    assert.equal(receipt.error.code, "unsupported_document_path", JSON.stringify(receipt.error));
+  }
+  assert.equal(revit.batches.length + revit.holds.length, 0);
 });
 
 // A pipe-like listener: the add-in's handshake line, then whatever each test makes of the documents.list request.

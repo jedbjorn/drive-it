@@ -9,12 +9,6 @@ using DriveIt.Core.Mode;
 
 namespace DriveIt.Revit.Bridge;
 
-/// <summary>A bridge call the script made wrongly or Revit refused; the script receives RevitError with it.</summary>
-public sealed class BridgeException(string code, string message, Exception? cause = null) : Exception(message, cause)
-{
-    public string Code { get; } = code;
-}
-
 /// <summary>A Revit API type named by a DB path, e.g. DB.XYZ or DB.Wall. Never handed to a script as a System.Type.</summary>
 internal sealed record TypeReference(Type Type)
 {
@@ -542,12 +536,7 @@ internal sealed class BridgeCalls(IHeldDocuments held, Func<bool> transactionOpe
 
     private object? InvokeMethod(Type type, object? target, string name, JsonArray arguments, BindingFlags flags)
     {
-        // First, so a dry run names the same refusal in both install modes.
-        if (held.DryRun)
-            Guardrails.RequireNotLasting(type, name);
-        if (held.RequireDryRun is not null)
-            Guardrails.RequireNotLastingWhileRequired(type, name, target);
-        Guardrails.RequireCallable(type, name);
+        Guardrails.RequireCallable(type, name, target, held.DryRun, held.RequireDryRun is not null, InstallMode.IsDev);
         var candidates = type.GetMethods(BindingFlags.Public | flags)
             .Where(method => method.Name == name && !method.ContainsGenericParameters)
             .ToList();
@@ -555,8 +544,8 @@ internal sealed class BridgeCalls(IHeldDocuments held, Func<bool> transactionOpe
             throw MemberNotFound(type, name, flags);
         var method = SelectOverload(candidates, arguments, out var converted)
             ?? throw NoMatch(type, name, candidates, arguments);
-        // Reached only in Dev Mode (standard refuses these calls): a direct save or close of a document the run did not
-        // name is refused (spec #28), then the run's changes before it are kept, as the built-in does.
+        // Dev Mode commit points require the document to be targeted (spec #28) before keeping the run's
+        // earlier changes and invoking the Revit method.
         if (target is Document document && Guardrails.IsCommitPoint(type, name))
         {
             held.RequireTargeted(document, $"Document.{name}");

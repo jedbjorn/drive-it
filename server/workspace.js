@@ -4,6 +4,12 @@ import { DEV, installMode } from "./mode.js";
 import { readJson, writeJsonAtomic } from "./store.js";
 
 export async function canonicalPath(target, pathImpl = path) {
+  // Keep this check ahead of resolve/realpath so a Revit display path cannot become a relative file path.
+  if (/^\s*[a-z][a-z0-9+. -]+:/i.test(target)) {
+    const error = new Error("This operation requires a filesystem path. Use the broker uniqueId to select an already-open model.");
+    error.code = "unsupported_document_path";
+    throw error;
+  }
   const absolute = pathImpl.resolve(target);
   try {
     return await realpath(absolute);

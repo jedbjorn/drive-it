@@ -39,6 +39,8 @@ Every primitive takes an optional `document`. Without one, it uses the script's 
 
 ### Document operations and model changes
 
+For an already-open cloud model, get its `uniqueId` from `get_revit_session` and pass it in `execute_script.targets` or as `document: {uniqueId}`. Use that same ID for reads and view captures. The list reports `path: null` for cloud models, unsaved documents, and documents whose filesystem path could not be resolved. If you close and reopen a model, read its new ID and rehearse any pending change again.
+
 The same `revit` object opens, creates, saves and closes documents and makes a few typed model changes. Each returns the full broker response and takes the optional `document`. Pass every argument by keyword: a positional argument is taken as `document`.
 
 ```python
@@ -51,6 +53,7 @@ revit.save_as_document(destinationPath=args["projectPath"])          # an .rvt p
 ```
 
 - **Documents.** `open_document(path=..., kind=None)` opens an RVT or RFA. `create_document(templatePath=..., kind=...)` creates an unsaved document from an RTE or RFT template; give it a path with `save_as_document`. `read_document()` reads a snapshot. `save_document()` saves to the existing path. `save_as_document(destinationPath=..., overwrite=False)` keeps the document's identity across the save-as. `close_document()` closes without saving further changes. `delete_document()` closes a saved document and deletes its file. Every path goes through the [outside-root policy](how-it-works.md#workspace-and-outside-root-decisions), and Revit's installed templates and libraries can be read without a decision.
+- **Cloud storage.** Built-in open, save, save-as, and delete require filesystem models or paths. Calls that use a cloud model or identifier for those operations fail with `unsupported_document_path`. Open, save, and synchronize cloud models in Revit.
 - **Model changes.** `create_level(name=..., elevation=...)` creates a level, `create_wall(start=..., end=..., baseLevelId=..., height=...)` a wall from `{x, y, z}` points, `create_3d_view(name=None)` an isometric 3D view, `create_family_type(name=...)` a type in an RFA, and `delete_element(elementId=...)` deletes an element and the elements that depend on it. Values are in Revit's internal units.
 - **Batches.** `revit.execute([{"type": ..., "arguments": {...}}, ...])` sends several operations in one batch, and consecutive model changes in it share one Revit transaction.
 - **Files.** `files.read(path, encoding="utf-8")`, `files.write(path, content, encoding="utf-8")`, `files.rename(source, destination)`, `files.move(source, destination)` and `files.delete(path)` go through the same policy. In a standard install, plain `open()` and `os` file calls are mediated the same way.

@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using DriveIt.Revit.Bridge;
+using static DriveIt.Revit.Broker.DocumentIdentity;
 
 namespace DriveIt.Revit.Broker;
 
@@ -113,7 +114,7 @@ public sealed partial class DocumentDispatcher
                         ? Track(tracked, active)
                         : null;
                 else if (operation.Type == "edit_family")
-                    current = new ProjectedDocument(null, null);
+                    current = new ProjectedDocument(null, default);
                 item.Query = PrepareQuery(operation);
                 prepared.Add(item);
                 continue;
@@ -146,25 +147,26 @@ public sealed partial class DocumentDispatcher
                     item.DocumentArguments.TemplatePath = WorkspacePolicy.Canonicalize(item.DocumentArguments.TemplatePath,
                         "create_document.templatePath");
                     item.PolicyPaths.Add(item.DocumentArguments.TemplatePath);
-                    current = new ProjectedDocument(null, null);
+                    current = new ProjectedDocument(null, default);
                     break;
                 case "save_document":
-                    if (current?.Path is not null)
-                        item.PolicyPaths.Add(current.Path);
+                    if (current is not null && !current.Path.IsUnsaved)
+                        item.PolicyPaths.Add(current.Path.ForWrite(operation.Type));
                     break;
                 case "delete_document":
-                    if (current?.Path is not null)
-                        item.PolicyPaths.Add(current.Path);
+                    if (current is not null && !current.Path.IsUnsaved)
+                        item.PolicyPaths.Add(current.Path.ForWrite(operation.Type));
                     if (current is not null)
                         tracked.Remove(current);
                     current = null;
                     break;
                 case "save_as_document":
+                    current?.Path.RequireFileOperation(operation.Type);
                     item.DocumentArguments.DestinationPath = WorkspacePolicy.Canonicalize(
                         item.DocumentArguments.DestinationPath, "save_as_document.destinationPath");
                     item.PolicyPaths.Add(item.DocumentArguments.DestinationPath);
                     if (current is not null)
-                        current.Path = item.DocumentArguments.DestinationPath;
+                        current.Path = new DocumentPath(item.DocumentArguments.DestinationPath);
                     break;
                 case "close_document":
                     if (current is not null)
@@ -238,12 +240,13 @@ public sealed partial class DocumentDispatcher
                 case "save_document":
                     current = RequireDocument(current);
                     RequireTargeted(application, request.Targets, request.Id, current.Document, operation.Type);
-                    RequireAuthorized(request, response.WorkspaceRoot!, operation.Type, current);
-                    KeepThrough(current, response, state => Save(state, response));
+                    var savePath = RequireAuthorizedFile(request, response.WorkspaceRoot!, operation.Type, current);
+                    KeepThrough(current, response, state => Save(state, savePath, response));
                     break;
                 case "save_as_document":
                     current = RequireDocument(current);
                     RequireTargeted(application, request.Targets, request.Id, current.Document, operation.Type);
+                    DocumentPath.From(current.Document).RequireFileOperation(operation.Type);
                     KeepThrough(current, response, state => SaveAs(state, arguments, response));
                     break;
                 case "close_document":
@@ -258,8 +261,8 @@ public sealed partial class DocumentDispatcher
                 case "delete_document":
                     current = RequireDocument(current);
                     RequireTargeted(application, request.Targets, request.Id, current.Document, operation.Type);
-                    RequireAuthorized(request, response.WorkspaceRoot!, operation.Type, current);
-                    KeepThrough(current, response, state => Delete(state, response));
+                    var deletePath = RequireAuthorizedFile(request, response.WorkspaceRoot!, operation.Type, current);
+                    KeepThrough(current, response, state => Delete(state, deletePath, response));
                     current = null;
                     break;
             }
@@ -320,7 +323,7 @@ public sealed partial class DocumentDispatcher
         if (!File.Exists(path))
             throw new RequestRejectedException("file_not_found", $"The model file does not exist: {path}");
 
-        var existing = OpenDocuments(application).FirstOrDefault(document => PathsEqual(document.PathName, path));
+        var existing = FindOpenByPath(application, path);
         var state = existing is null ? Register(application.Application.OpenDocumentFile(path)) : Register(existing);
         response.Document = Snapshot(state);
         if (existing is null)
@@ -343,7 +346,7 @@ public sealed partial class DocumentDispatcher
         var document = arguments.Kind == "rvt"
             ? application.Application.NewProjectDocument(template)
             : application.Application.NewFamilyDocument(template);
-        var state = Register(document, true);
+        var state = Register(document);
         response.Document = Snapshot(state);
         response.Changes.Add($"Created unsaved {arguments.Kind} document {document.Title}.");
         response.Checks.Add(new CheckReceipt
@@ -356,13 +359,9 @@ public sealed partial class DocumentDispatcher
         return state;
     }
 
-    private static void Save(DocumentState state, BrokerResponse response)
+    private static void Save(DocumentState state, string path, BrokerResponse response)
     {
-        if (string.IsNullOrWhiteSpace(state.Document.PathName))
-            throw new RequestRejectedException("save_as_required", "An unsaved document requires save_as_document with destinationPath.");
-
         state.Document.Save();
-        var path = WorkspacePolicy.Canonicalize(state.Document.PathName, "document.path");
         response.Changes.Add($"Saved {path}.");
         response.AffectedFiles.Add(path);
         response.Document = Snapshot(state);
@@ -402,11 +401,8 @@ public sealed partial class DocumentDispatcher
         response.Changes.Add($"Closed {title} without saving additional changes.");
     }
 
-    private void Delete(DocumentState state, BrokerResponse response)
+    private void Delete(DocumentState state, string path, BrokerResponse response)
     {
-        if (string.IsNullOrWhiteSpace(state.Document.PathName))
-            throw new RequestRejectedException("saved_file_required", "delete_document requires a saved document.");
-        var path = WorkspacePolicy.Canonicalize(state.Document.PathName, "document.path");
         if (!File.Exists(path))
             throw new RequestRejectedException("file_not_found", $"The model file does not exist: {path}");
 
@@ -444,7 +440,7 @@ public sealed partial class DocumentDispatcher
         {
             RequireTargeted(application, targets, runId, state.Document, ChangeOperation);
             if (requireDryRun is not null)
-                RequireDryRunRules.RequireRehearsed(requireDryRun, runId, state.Document);
+                RequireDryRunRules.RequireRehearsed(requireDryRun, runId, state.Document, state.Id);
         }
         using var transaction = new Transaction(state.Document, "Drive It model batch");
         transaction.Start();
@@ -674,7 +670,7 @@ public sealed partial class DocumentDispatcher
             return null;
 
         var path = WorkspacePolicy.Canonicalize(target.Path, "document.path");
-        var document = OpenDocuments(application).FirstOrDefault(candidate => PathsEqual(candidate.PathName, path));
+        var document = FindOpenByPath(application, path);
         return document is null ? null : Register(document);
     }
 
@@ -693,7 +689,7 @@ public sealed partial class DocumentDispatcher
         if (!string.IsNullOrWhiteSpace(target.Path))
         {
             var path = WorkspacePolicy.Canonicalize(target.Path, "document.path");
-            if (!PathsEqual(state.Document.PathName, path))
+            if (!DocumentPath.From(state.Document).Matches(path))
                 throw new RequestRejectedException("document_identity_mismatch", "The supplied path does not match the selected document identity.");
         }
         return state;
@@ -786,7 +782,7 @@ public sealed partial class DocumentDispatcher
             Title = document.Title,
             Path = CanonicalDocumentPath(document),
             Kind = DocumentKind(document),
-            IsActive = active is not null && document.Equals(active),
+            IsActive = active is not null && SameDocument(document, active),
         }).ToList();
     }
 
@@ -808,18 +804,17 @@ public sealed partial class DocumentDispatcher
     private static DocumentState RequireDocument(DocumentState? state) => state ??
         throw new RequestRejectedException("document_not_open", "The requested operation requires an open selected document, and this script has none. Pass targets on the execute_script call (uniqueIds from get_revit_session's openDocuments), or open or create a document in the script.");
 
-    private DocumentState Register(Document document, bool created = false)
+    internal string DocumentId(Document document) => Register(document).Id;
+
+    private DocumentState Register(Document document)
     {
-        if (!created)
+        var matches = documents.Values.Where(state => SameDocument(state.Document, document)).ToList();
+        if (matches.Count > 1)
+            throw new RequestRejectedException("ambiguous_document_identity", "More than one registered document matches this Revit document.");
+        if (matches.Count == 1)
         {
-            var matches = documents.Values.Where(state => SameDocument(state.Document, document)).ToList();
-            if (matches.Count > 1)
-                throw new RequestRejectedException("ambiguous_document_identity", "More than one registered document matches this Revit document.");
-            if (matches.Count == 1)
-            {
-                matches[0].Document = document;
-                return matches[0];
-            }
+            matches[0].Document = document;
+            return matches[0];
         }
 
         var state = new DocumentState(Guid.NewGuid().ToString("N"), document);
@@ -836,7 +831,7 @@ public sealed partial class DocumentDispatcher
         {
             UniqueId = state.Id,
             Title = document.Title,
-            Path = string.IsNullOrWhiteSpace(document.PathName) ? null : WorkspacePolicy.Canonicalize(document.PathName, "document.path"),
+            Path = CanonicalDocumentPath(document),
             Kind = DocumentKind(document),
             IsReadOnly = document.IsReadOnly,
         };
@@ -875,15 +870,14 @@ public sealed partial class DocumentDispatcher
 
     /// <summary>
     /// The batch's projection of an open document, created at its pre-batch path the first time
-    /// preflight reaches it. A null path is an unsaved document (save and delete then fail on
-    /// their own before any effect).
+    /// preflight reaches it. Keep the path information so file operations can check it strictly.
     /// </summary>
     private static ProjectedDocument Track(List<ProjectedDocument> tracked, Document document)
     {
         var known = tracked.FirstOrDefault(projected => projected.Source is not null && SameDocument(projected.Source, document));
         if (known is not null)
             return known;
-        var added = new ProjectedDocument(document, CanonicalDocumentPath(document));
+        var added = new ProjectedDocument(document, DocumentPath.From(document));
         tracked.Add(added);
         return added;
     }
@@ -894,14 +888,14 @@ public sealed partial class DocumentDispatcher
     /// </summary>
     private static ProjectedDocument ProjectOpen(UIApplication application, List<ProjectedDocument> tracked, string path)
     {
-        var projected = tracked.FirstOrDefault(candidate => PathsEqual(candidate.Path, path));
+        var projected = tracked.FirstOrDefault(candidate => candidate.Path.Matches(path));
         if (projected is not null)
             return projected;
-        var open = OpenDocuments(application).FirstOrDefault(document => PathsEqual(document.PathName, path)
+        var open = OpenDocuments(application).FirstOrDefault(document => DocumentPath.From(document).Matches(path)
             && !tracked.Any(candidate => candidate.Source is not null && SameDocument(candidate.Source, document)));
         if (open is not null)
             return Track(tracked, open);
-        var fresh = new ProjectedDocument(null, path);
+        var fresh = new ProjectedDocument(null, new DocumentPath(path));
         tracked.Add(fresh);
         return fresh;
     }
@@ -911,12 +905,12 @@ public sealed partial class DocumentDispatcher
     /// inside the root or covered by the batch's decision, even where preflight predicted another
     /// target (for example, a document Revit's window switched to between preflight and execution).
     /// </summary>
-    private static void RequireAuthorized(BrokerRequest request, string root, string operation, DocumentState state)
+    private static string RequireAuthorizedFile(BrokerRequest request, string root, string operation, DocumentState state)
     {
-        var path = CanonicalDocumentPath(state.Document);
-        if (!WorkspacePolicy.DecisionRequired || path is null || WorkspacePolicy.IsInside(root, path)
+        var path = DocumentPath.From(state.Document).ForWrite(operation);
+        if (!WorkspacePolicy.DecisionRequired || WorkspacePolicy.IsInside(root, path)
             || WorkspacePolicy.IsCovered(request.OutsideRootApproval, operation, path))
-            return;
+            return path;
         throw new RequestRejectedException("policy_required",
             $"{operation} reaches {path}, outside the workspace root, and the batch's outside-root decision does not cover it.");
     }
@@ -949,27 +943,10 @@ public sealed partial class DocumentDispatcher
             yield return document;
     }
 
-    private static bool SameDocument(Document expected, Document candidate)
-    {
-        if (ReferenceEquals(expected, candidate))
-            return true;
-        try
-        {
-            if (expected.Title != candidate.Title || DocumentKind(expected) != DocumentKind(candidate))
-                return false;
-            if (string.IsNullOrWhiteSpace(expected.PathName) || string.IsNullOrWhiteSpace(candidate.PathName))
-                return string.IsNullOrWhiteSpace(expected.PathName) && string.IsNullOrWhiteSpace(candidate.PathName);
-            return PathsEqual(expected.PathName, WorkspacePolicy.Canonicalize(candidate.PathName, "document.path"));
-        }
-        catch (Exception)
-        {
-            return false;
-        }
-    }
+    private static Document? FindOpenByPath(UIApplication application, string path) =>
+        OpenDocuments(application).FirstOrDefault(document => DocumentPath.From(document).Matches(path));
 
-    private static string? CanonicalDocumentPath(Document document) => string.IsNullOrWhiteSpace(document.PathName)
-        ? null
-        : WorkspacePolicy.Canonicalize(document.PathName, "document.path");
+    private static string? CanonicalDocumentPath(Document document) => DocumentPath.From(document).ForRead();
 
     private static CheckReceipt IdentityCheck(DocumentState state) => new()
     {
@@ -1005,13 +982,6 @@ public sealed partial class DocumentDispatcher
             throw new RequestRejectedException("invalid_document_kind", $"A {kind} operation requires a {expected} path.");
     }
 
-    private static bool PathsEqual(string? left, string right)
-    {
-        if (string.IsNullOrWhiteSpace(left))
-            return false;
-        return string.Equals(WorkspacePolicy.Canonicalize(left, "document.path"), right, StringComparison.OrdinalIgnoreCase);
-    }
-
     private static XYZ ToXyz(PointRequest point) => new(point.X, point.Y, point.Z);
 
     private static bool IsFinite(PointRequest point) =>
@@ -1027,10 +997,10 @@ public sealed partial class DocumentDispatcher
         public List<string> PolicyPaths { get; } = [];
     }
 
-    private sealed class ProjectedDocument(Document? source, string? path)
+    private sealed class ProjectedDocument(Document? source, DocumentPath path)
     {
         public Document? Source { get; } = source;
-        public string? Path { get; set; } = path;
+        public DocumentPath Path { get; set; } = path;
     }
 
     private sealed class DocumentState(string id, Document document)

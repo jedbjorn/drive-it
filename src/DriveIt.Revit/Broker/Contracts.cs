@@ -42,10 +42,11 @@ public sealed class RequireDryRunGuard
     public List<RehearsedDocument>? Documents { get; set; }
 }
 
-/// <summary>A document a dry run changed, as its hold summary names it: title, and path when saved.</summary>
+/// <summary>A document a dry run changed, identified by its broker id in this Revit session.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class RehearsedDocument
 {
+    public string? UniqueId { get; set; }
     public string Title { get; set; } = "";
     public string? Path { get; set; }
 }
