@@ -127,10 +127,15 @@ namespace Autodesk.Revit.DB
         private readonly object identity = instance;
         public bool IsValidObject { get; set; } = true;
         public bool IsLinked { get; init; }
+        public bool IsModified { get; init; }
         public bool IsModelInCloud => cloud;
         public string Title => "Tower.rvt";
         public string PathName => cloud ? throw new InvalidOperationException("cloud PathName was read") : path;
         public override bool Equals(object? other) => other is Document document && ReferenceEquals(identity, document.identity);
         public override int GetHashCode() => identity.GetHashCode();
+
+        public void SaveCloudModel() => throw new NotSupportedException();
+        public void SaveAsCloudModel(Guid accountId, Guid projectId, string folderId, string modelName) => throw new NotSupportedException();
+        public void EnableCloudWorksharing() => throw new NotSupportedException();
     }
 }

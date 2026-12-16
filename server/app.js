@@ -241,7 +241,7 @@ export function createDriveItServer(options = {}) {
       rehearsedBy: z.string().nullable().optional().describe("On a real run: the dry run that allowed it, or null"),
       rolledBack: z.boolean().optional().describe("On a dry run: true when every document it touched was restored"),
       changedDocuments: z.array(z.object({ title: z.string(), path: z.string().nullable(), uniqueId: z.string().optional() }).passthrough()).optional()
-        .describe("On a dry run: the documents it changed in Revit, by title and path (null for a document never saved), empty when it changed none. With requireDryRun, the real run it rehearses may change only these and the documents it creates. Real runs do not carry it"),
+        .describe("On a dry run: the documents it changed, with title, broker uniqueId and filesystem path (null for cloud, unsaved or unavailable paths). Older receipts may omit uniqueId. Empty when it changed none. With requireDryRun, the real run may change only these open instances and the documents it creates"),
       images: z.array(z.object({
         viewId: z.string().nullable(),
         name: z.string().nullable(),

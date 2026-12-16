@@ -40,13 +40,15 @@ internal static class Guardrails
     ];
 
     /// <summary>
-    /// Calls that leave the Revit session and cannot be rolled back: cloud saves, synchronize with central, reload latest and print
+    /// Calls that leave the Revit session and cannot be rolled back: cloud saves and worksharing conversion,
+    /// synchronize with central, reload latest and print
     /// (spec #16 "Calls Refused", flag #28). Every Revit 2026 and 2027 API member that does one of these.
     /// </summary>
     private static readonly (Type Owner, string Member, string Action)[] LeaveTheSession =
     [
-        (typeof(Document), "SaveCloudModel", "save the cloud model"),
-        (typeof(Document), "SaveAsCloudModel", "save the model to the cloud"),
+        (typeof(Document), nameof(Document.SaveCloudModel), "save the cloud model"),
+        (typeof(Document), nameof(Document.SaveAsCloudModel), "save the model to the cloud"),
+        (typeof(Document), nameof(Document.EnableCloudWorksharing), "enable cloud worksharing"),
         (typeof(Document), "SynchronizeWithCentral", "synchronize with central"),
         (typeof(Document), "ReloadLatest", "reload latest"),
         (typeof(Document), "Print", "print"),
@@ -59,7 +61,10 @@ internal static class Guardrails
     /// Dev Mode script reaches them directly; the bridge then keeps what the run did to that document before the call.
     /// </summary>
     private static readonly HashSet<string> CommitPoints =
-        ["Save", "SaveAs", "SaveAsCloud", "SaveCloudModel", "SaveAsCloudModel", "Close", "SynchronizeWithCentral", "ReloadLatest"];
+    [
+        "Save", "SaveAs", "SaveAsCloud", "Close", "SynchronizeWithCentral", "ReloadLatest",
+        nameof(Document.SaveCloudModel), nameof(Document.SaveAsCloudModel), nameof(Document.EnableCloudWorksharing),
+    ];
 
     /// <summary>Refuses a handle for anything but a Revit model API object or a standard collection of them; in Dev Mode any object gets one.</summary>
     public static void RequireAllowed(Type type)
@@ -70,12 +75,17 @@ internal static class Guardrails
     }
 
     /// <summary>
-    /// Refuses the document calls that stay with Drive-It, naming the built-in to use; in Dev Mode they are callable.
-    /// Events stay refused in both modes: a script cannot write the handler.
+    /// Applies dry-run restrictions before the install-mode check. Events are refused in both modes because a
+    /// script cannot write the handler.
     /// </summary>
-    public static void RequireCallable(Type type, string member)
+    public static void RequireCallable(Type type, string member, object? target, bool dryRun, bool requireDryRun, bool isDev)
     {
-        if (!InstallMode.IsDev)
+        // Check the dry-run rules first so refusals are the same in both install modes.
+        if (dryRun)
+            RequireNotLasting(type, member);
+        if (requireDryRun)
+            RequireNotLastingWhileRequired(type, member, target);
+        if (!isDev)
             RequireNotRefused(type, member);
         if (member.StartsWith("add_", StringComparison.Ordinal) || member.StartsWith("remove_", StringComparison.Ordinal))
         {
@@ -87,9 +97,9 @@ internal static class Guardrails
 
     /// <summary>
     /// A dry run refuses, in both modes, the members with lasting effects a rollback cannot undo (spec #13 D13): the
-    /// commit points (save, save-as, close, synchronize, reload latest) and printing. Opening documents stays allowed.
+    /// commit points and printing. Opening documents stays allowed.
     /// </summary>
-    public static void RequireNotLasting(Type type, string member)
+    private static void RequireNotLasting(Type type, string member)
     {
         var lasting = IsCommitPoint(type, member)
             || LeaveTheSession.Any(entry => entry.Member == member && entry.Owner.IsAssignableFrom(type));
@@ -102,7 +112,7 @@ internal static class Guardrails
     /// While Require dry run is on, in both modes and every run, the same members are refused (spec #13 D13), except
     /// closing a document with no unsaved changes, which loses nothing (D10).
     /// </summary>
-    public static void RequireNotLastingWhileRequired(Type type, string member, object? target)
+    private static void RequireNotLastingWhileRequired(Type type, string member, object? target)
     {
         var lasting = IsCommitPoint(type, member)
             || LeaveTheSession.Any(entry => entry.Member == member && entry.Owner.IsAssignableFrom(type));

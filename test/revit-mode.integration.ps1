@@ -112,10 +112,10 @@ function Invoke-Bridge([hashtable]$Call) {
     return Send-Request $script:hold @{ type = "bridge.call"; call = $Call }
 }
 
-function Begin-Hold([string]$Name) {
+function Begin-Hold([string]$Name, [switch]$DryRun) {
     $script:hold = Open-Connection
     # Every hold here works on the disposable model, its one target (spec #28).
-    $begun = Send-Request $script:hold @{ id = "mode-$Name-$runId"; type = "hold.begin"; hold = @{ displayName = "Mode integration: $Name"; timeLimitMs = 120000; targets = @($documentId) } }
+    $begun = Send-Request $script:hold @{ id = "mode-$Name-$runId"; type = "hold.begin"; hold = @{ displayName = "Mode integration: $Name"; timeLimitMs = 120000; targets = @($documentId); dryRun = [bool]$DryRun } }
     Assert-Status $begun "held" "hold.begin $Name"
 }
 
@@ -182,6 +182,20 @@ try {
     $kept = "Mode kept $runId"
     $committed = "Mode committed $runId"
     $leftOpen = "Mode left open $runId"
+
+    # Verify the actual hold summary's broker id on the local fixture, without any cloud call.
+    $dryLevel = "Mode dry run $runId"
+    Begin-Hold "dry-run-identity" -DryRun
+    $dryBatch = Model-Request (Document-Target $documentId) @(
+        @{ type = "create_level"; arguments = @{ name = $dryLevel; elevation = 40 } }
+    )
+    $dryBatch.id = "mode-dry-run-identity-$runId"
+    Assert-Status (Send-Request $script:hold $dryBatch) "succeeded" "dry run level"
+    $summary = End-Hold "rollback"
+    Assert-True ($summary.outcome -eq "rolled_back") "The dry run did not roll back."
+    Assert-True (@($summary.documents | Where-Object { (Get-Field $_ "uniqueId") -eq $documentId -and $_.state -eq "rolled_back" }).Count -eq 1) "The dry-run hold summary lost the changed document's broker id."
+    Assert-True (-not ((Level-Names $documentId) -contains $dryLevel)) "The dry-run level survived rollback."
+    $checks.Add("${mode}_dry_run_summary_keeps_document_identity")
 
     Begin-Hold "refusals"
     $document = (Invoke-Bridge @{ op = "document"; document = @{ uniqueId = $documentId } }).value

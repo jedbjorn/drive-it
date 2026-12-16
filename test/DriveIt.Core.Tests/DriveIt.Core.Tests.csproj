@@ -34,11 +34,13 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Compile the broker's path and identity rules with a Revit Document double for portable tests. -->
+    <!-- Compile the broker's path, identity and invocation rules with Revit type doubles for portable tests. -->
     <Compile Include="../../src/DriveIt.Revit/Broker/Contracts.cs" Link="Broker/Contracts.cs" />
     <Compile Include="../../src/DriveIt.Revit/Broker/DocumentAccess.cs" Link="Broker/DocumentAccess.cs" />
     <Compile Include="../../src/DriveIt.Revit/Broker/WorkspacePolicy.cs" Link="Broker/WorkspacePolicy.cs" />
     <Compile Include="../../src/DriveIt.Revit/Bridge/RequireDryRun.cs" Link="Broker/RequireDryRun.cs" />
+    <Compile Include="../../src/DriveIt.Revit/Bridge/Guardrails.cs" Link="Bridge/Guardrails.cs" />
+    <Compile Include="../../src/DriveIt.Revit/Bridge/BridgeException.cs" Link="Bridge/BridgeException.cs" />
   </ItemGroup>
 
 </Project>
