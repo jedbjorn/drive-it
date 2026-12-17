@@ -328,16 +328,21 @@ export async function discoverSessions({
   const foreign = new Set(processes.filter(row => row.ownerSid && row.ownerSid !== currentSid).map(row => row.processId));
   const options = { deadline, signal, connector, includeDocuments };
   const probes = [...owned].map(id => probeSession(id, options));
+  let hasUnverifiedBusyPipe = false;
   if (inventoryIncomplete) {
     const names = await withinBudget(pipeLister, Math.max(1, deadline - performance.now())).catch(() => []);
     const ids = new Set(names.map(name => Number(SESSION_PIPE.exec(name)?.[1])));
     for (const id of ids) {
       if (!id || id > 0xffffffff || owned.has(id) || foreign.has(id)) continue;
-      // Without a verified owner an inaccessible or busy pipe does not establish a current-user session.
-      probes.push(probeSession(id, options).then(row => row.status === "connected" ? row : null));
+      probes.push(probeSession(id, options).then(row => {
+        // A busy pipe with unknown ownership can make routing ambiguous without adding a discovery row.
+        if (row.status === "busy") hasUnverifiedBusyPipe = true;
+        return row.status === "connected" ? row : null;
+      }));
     }
   }
-  return { sessions: (await Promise.all(probes)).filter(Boolean), inventoryIncomplete };
+  const sessions = (await Promise.all(probes)).filter(Boolean);
+  return { sessions, inventoryIncomplete, hasUnverifiedBusyPipe };
 }
 
 function sessionLookupError(code, message) {
@@ -353,18 +358,22 @@ export function emptyInventoryError(inventoryIncomplete) {
   return sessionLookupError("REVIT_NOT_RUNNING", `Windows found no Revit running for this user. If the user says Revit is already open, clarify what they see and recheck. Otherwise ask the user to start Revit ${REVIT_VERSION_NAMES} and choose Always Load if Revit asks about Drive It.`);
 }
 
-// An explicit PID bypasses discovery. Untargeted operations still use a sole usable session.
+// An explicit PID bypasses discovery. Untargeted operations can select a sole usable session when routing is clear.
 export async function resolveProcessId(processId, options) {
   if (processId !== undefined) return processId;
-  const { sessions, inventoryIncomplete } = await discoverSessions({ ...options, includeDocuments: false });
+  const { sessions, inventoryIncomplete, hasUnverifiedBusyPipe } = await discoverSessions({ ...options, includeDocuments: false });
   if (sessions.length === 0) throw emptyInventoryError(inventoryIncomplete);
   const usable = sessions.filter(row => row.status !== "unavailable");
-  if (usable.length === 1) return usable[0].processId;
+  if (usable.length === 1 && !hasUnverifiedBusyPipe) return usable[0].processId;
   if (usable.length === 0) {
     throw sessionLookupError("REVIT_UNAVAILABLE", `Revit is running, but no Drive-It pipe answered. ${SESSION_RECOVERY}`);
   }
-  const list = usable.map(row => `processId ${row.processId} (${row.version ? `Revit ${row.version}` : "busy"})`).join(", ");
-  throw sessionLookupError("MULTIPLE_REVIT_SESSIONS", `Several Revit sessions are running (${list}). Call get_revit_session, match the requested model and pass its processId. If the choice remains unclear, ask the user what project is visible and recheck the existing instance. Never launch another Revit to get past a blocker.`);
+  let ambiguity = "Another Drive-It pipe is busy and its ownership is unverified.";
+  if (usable.length > 1) {
+    const list = usable.map(row => `processId ${row.processId} (${row.version ? `Revit ${row.version}` : "busy"})`).join(", ");
+    ambiguity = `Several Revit sessions are running (${list}).`;
+  }
+  throw sessionLookupError("MULTIPLE_REVIT_SESSIONS", `${ambiguity} Call get_revit_session, match the requested model and pass its processId. If the choice remains unclear, ask the user what project is visible and recheck the existing instance. Never launch another Revit to get past a blocker.`);
 }
 
 function holdError(code, message) {

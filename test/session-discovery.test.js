@@ -226,11 +226,39 @@ async function testDiscovery(t, mode) {
   assert.equal(incomplete.inventoryIncomplete, true);
   assert.deepEqual(incomplete.sessions, expected.slice(0, 2));
   assert.match(incomplete.guidance, /inventory is incomplete/);
-  await setState([], { 222: pipes[222], 999: { busy: true } }, { fail: true });
+  const fallbackPipes = { 222: pipes[222], 999: { busy: true } };
+  const libraryCapture = { document: { uniqueId: library.uniqueId } };
+  const assertPrivateAmbiguity = result => {
+    blocked(result, /MULTIPLE_REVIT_SESSIONS.*busy.*ownership is unverified.*get_revit_session.*match the requested model.*processId.*If the choice remains unclear/);
+    assert.equal(result.structuredContent, undefined);
+    assert.doesNotMatch(JSON.stringify(result), /\b999\b/);
+  };
+  await setState([], fallbackPipes, { fail: true });
   const fallback = value(await discover());
   assert.equal(fallback.processId, 222);
+  assert.equal(fallback.sessions, undefined);
   assert.equal(fallback.inventoryIncomplete, true);
   assert.match(fallback.guidance, /inventory is incomplete/);
+  assert.doesNotMatch(JSON.stringify(fallback), /\b999\b/);
+  assertPrivateAmbiguity(await execute());
+  assertPrivateAmbiguity(await capture(libraryCapture));
+  assert.equal(value(await execute({ processId: 222, targets: [library.uniqueId] })).result.processId, 222);
+  assert.equal((await capture({ processId: 222, ...libraryCapture })).structuredContent.revit.processId, 222);
+
+  await setState([], { 222: pipes[222] }, { fail: true });
+  assert.equal(value(await execute()).result.processId, 222);
+  assert.equal((await capture(libraryCapture)).structuredContent.revit.processId, 222);
+
+  await setState([processRow(222), processRow(999, null)], fallbackPipes);
+  assertPrivateAmbiguity(await execute());
+  assertPrivateAmbiguity(await capture(libraryCapture));
+
+  // The missing owner for 888 still triggers fallback, but the known-foreign busy pipe cannot block routing.
+  await setState([processRow(222), processRow(999, FOREIGN_SID), processRow(888, null)], fallbackPipes);
+  assert.equal(value(await discover()).inventoryIncomplete, true);
+  assert.equal(value(await execute()).result.processId, 222);
+  assert.equal((await capture(libraryCapture)).structuredContent.revit.processId, 222);
+
   await setState([], {}, { fail: true });
   const unknown = blocked(await discover(), /inventory could not be completed.*retry discovery/);
   assert.doesNotMatch(unknown, /start Revit/);
