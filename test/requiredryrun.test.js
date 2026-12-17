@@ -395,7 +395,7 @@ test("AC-14: get_revit_session reports requireDryRun, and the tool description a
   await client.connect(clientTransport);
   t.after(() => client.close());
 
-  const session = async () => (await client.callTool({ name: "get_revit_session", arguments: {} })).structuredContent;
+  const session = async () => (await client.callTool({ name: "get_revit_session", arguments: { processId: 4321 } })).structuredContent;
   assert.equal((await session()).requireDryRun, false);
   await runtime.settings.setRequireDryRun("on");
   assert.equal((await session()).requireDryRun, true, "read when asked, not when the server started");

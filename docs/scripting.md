@@ -39,7 +39,7 @@ Every primitive takes an optional `document`. Without one, it uses the script's 
 
 ### Document operations and model changes
 
-For an already-open cloud model, get its `uniqueId` from `get_revit_session` and pass it in `execute_script.targets` or as `document: {uniqueId}`. Use that same ID for reads and view captures. The list reports `path: null` for cloud models, unsaved documents, and documents whose filesystem path could not be resolved. If you close and reopen a model, read its new ID and rehearse any pending change again.
+For an already-open cloud model, get its `uniqueId` from `get_revit_session` and pass it in `execute_script.targets` or as `document: {uniqueId}`. Use that same ID for reads and view captures. With several instances, pass the `processId` that reported the document. The list reports `path: null` for cloud models, unsaved documents, and documents whose filesystem path could not be resolved. If you close and reopen a model, read its new ID and rehearse any pending change again.
 
 The same `revit` object opens, creates, saves and closes documents and makes a few typed model changes. Each returns the full broker response and takes the optional `document`. Pass every argument by keyword: a positional argument is taken as `document`.
 

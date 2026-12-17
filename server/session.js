@@ -1,16 +1,23 @@
 import { createConnection } from "node:net";
 import { z } from "zod";
+import { windowsPowerShellJson } from "./powershell.js";
 
 // The Revit versions Drive-It supports, one add-in build each (spec #22; installer/Build-DriveItPackage.ps1).
 // Text that cannot know the session's version names them all.
 export const REVIT_VERSIONS = ["2026", "2027"];
 export const REVIT_VERSION_NAMES = `${REVIT_VERSIONS.slice(0, -1).join(", ")} or ${REVIT_VERSIONS.at(-1)}`;
+export const SESSION_RECOVERY = "Call get_revit_session again and match the requested model. If the target is still unclear or unreachable, check what the user sees and recheck that existing instance. Never launch another Revit to get past a blocker.";
 
 const sessionSchema = z.object({
   processId: z.number().int().positive(),
   version: z.string(),
   build: z.string(),
 });
+
+export const openDocument = z.object({
+  uniqueId: z.string(), title: z.string(), path: z.string().nullable(), kind: z.string(), isActive: z.boolean(),
+}).passthrough();
+const openDocumentsSchema = z.array(openDocument);
 
 function pipeName(processId) {
   return String.raw`\\.\pipe\drive-it-${processId}`;
@@ -159,17 +166,24 @@ export async function readDocuments(processId, { targets, document, waitMs = OPE
   try {
     validateSession(await connection.readJson(4096), processId);
     // A run waits within its own time, counted from now: the pipe may have been busy with another client.
-    const wait = deadline ? Math.max(1, Math.floor(deadline - Date.now())) : waitMs;
-    await connection.writeJson({
-      id: `documents-${process.pid}-${Date.now()}`,
-      type: "documents.list",
-      documents: { waitMs: wait, ...(targets ? { targets } : {}), ...(document ? { document } : {}) },
+    return await requestDocuments(connection, {
+      waitMs: deadline ? Math.max(1, Math.floor(deadline - Date.now())) : waitMs,
+      ...(targets ? { targets } : {}),
+      ...(document ? { document } : {}),
     });
-    return await connection.readJson(1024 * 1024);
   } finally {
     signal?.removeEventListener("abort", abort);
     connection.close();
   }
+}
+
+async function requestDocuments(connection, documents) {
+  await connection.writeJson({ id: `documents-${process.pid}-${Date.now()}`, type: "documents.list", documents });
+  return connection.readJson(1024 * 1024);
+}
+
+function openDocumentRows(response) {
+  return response?.status === "succeeded" ? openDocumentsSchema.safeParse(response.openDocuments).data ?? null : null;
 }
 
 /**
@@ -186,7 +200,7 @@ export async function readOpenDocuments(processId, { waitMs = OPEN_DOCUMENTS_WAI
     }, waitMs + 2000);
   });
   const read = readDocuments(processId, { ...options, waitMs, signal: stop.signal })
-    .then(response => response.status === "succeeded" && Array.isArray(response.openDocuments) ? response.openDocuments : null, () => null);
+    .then(openDocumentRows).catch(() => null);
   try {
     return await Promise.race([read, bound]);
   } finally {
@@ -216,7 +230,43 @@ export function sessionError(error) {
     : error.message;
 }
 
+// Match transport evidence that also survives serialization into a script receipt.
+export function isSessionConnectionError(error) {
+  if (!error) return false;
+  return error.code === "HOLD_LOST"
+    || /^(Revit connection timed out\.|Revit disconnected before |Unexpected Revit process ID\.|Run the MCP server on the Windows machine hosting Revit\.)/.test(error.message)
+    || (error.code === "RUN_TIMEOUT" && error.message?.startsWith("Revit did not answer within the run's time limit, so its targets could not be checked"))
+    || (typeof error.code === "string" && /\\pipe\\drive-it-\d+\b/.test(error.message));
+}
+
 const SESSION_PIPE = /^drive-it-(\d+)$/;
+
+const REVIT_PROCESSES = `$ErrorActionPreference = 'Stop'
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$processes = @(foreach ($instance in (Get-CimInstance -ClassName Win32_Process -Filter "Name = 'Revit.exe'")) {
+    $ownerSid = $null
+    try {
+        $owner = Invoke-CimMethod -InputObject $instance -MethodName GetOwnerSid
+        if ($owner.ReturnValue -eq 0) { $ownerSid = $owner.Sid }
+    } catch {
+        # A process can exit or become inaccessible after the snapshot.
+    }
+    @{ processId = $instance.ProcessId; ownerSid = $ownerSid }
+})
+@{ sid = $sid; processes = $processes } | ConvertTo-Json -Compress`;
+
+const INVENTORY_TIMEOUT_MS = 2500;
+const DISCOVERY_TIMEOUT_MS = 5000;
+function windowsInventory() {
+  if (process.platform !== "win32") throw new Error("Windows process inventory is unavailable.");
+  return windowsPowerShellJson(REVIT_PROCESSES, { timeout: INVENTORY_TIMEOUT_MS });
+}
+
+const sid = z.string().regex(/^S-\d+(?:-\d+)+$/);
+const inventorySchema = z.object({
+  sid,
+  processes: z.array(z.object({ processId: z.number().int().positive().max(0xffffffff), ownerSid: sid.nullable() })),
+});
 
 async function listPipes() {
   if (process.platform !== "win32") return [];
@@ -224,13 +274,70 @@ async function listPipes() {
   return readdir("\\\\.\\pipe\\");
 }
 
-// Every Revit with the add-in loaded serves drive-it-<pid>. A pipe busy serving another client
-// is a live session whose version is unknown for now; other failures (stale pipes) are skipped.
-export async function listSessions({ pipeLister = listPipes, reader = readSession } = {}) {
-  const ids = (await pipeLister()).map(name => SESSION_PIPE.exec(name)?.[1]).filter(Boolean).map(Number);
-  const sessions = await Promise.all(ids.map(id => reader(id, { timeoutMs: 2000 }).catch(error => (
-    error.code === "EBUSY" ? { processId: id, version: null, build: null, busy: true } : null))));
-  return sessions.filter(Boolean);
+async function probeSession(processId, { deadline, signal, connector, includeDocuments }) {
+  const row = { processId, version: null, build: null, status: "unavailable", openDocuments: null };
+  let connection;
+  const abort = () => connection.close();
+  try {
+    connection = await connect(processId, Math.max(1, deadline - performance.now()), { signal, connector });
+    signal.throwIfAborted();
+    signal.addEventListener("abort", abort, { once: true });
+    const info = validateSession(await connection.readJson(4096), processId);
+    Object.assign(row, { info, version: info.version, build: info.build, status: "connected" });
+    if (includeDocuments) {
+      const waitMs = Math.max(1, Math.min(OPEN_DOCUMENTS_WAIT_MS, Math.floor(deadline - performance.now())));
+      row.openDocuments = openDocumentRows(await requestDocuments(connection, { waitMs }));
+    }
+  } catch (error) {
+    if (!connection && error.code === "EBUSY") row.status = "busy";
+  } finally {
+    signal.removeEventListener("abort", abort);
+    connection?.close();
+  }
+  return row;
+}
+
+async function withinBudget(task, timeoutMs) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(task),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Revit discovery timed out.")), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function discoverSessions({
+  inventory = windowsInventory, pipeLister = listPipes, connector, includeDocuments = true,
+} = {}) {
+  const deadline = performance.now() + DISCOVERY_TIMEOUT_MS;
+  const signal = AbortSignal.timeout(DISCOVERY_TIMEOUT_MS);
+  let processes = [];
+  let currentSid;
+  try {
+    ({ sid: currentSid, processes } = inventorySchema.parse(await withinBudget(inventory, INVENTORY_TIMEOUT_MS)));
+  } catch {
+    // Pipe discovery can still recover reachable sessions.
+  }
+  const inventoryIncomplete = !currentSid || processes.some(row => row.ownerSid === null);
+  const owned = new Set(processes.filter(row => row.ownerSid === currentSid).map(row => row.processId));
+  const foreign = new Set(processes.filter(row => row.ownerSid && row.ownerSid !== currentSid).map(row => row.processId));
+  const options = { deadline, signal, connector, includeDocuments };
+  const probes = [...owned].map(id => probeSession(id, options));
+  if (inventoryIncomplete) {
+    const names = await withinBudget(pipeLister, Math.max(1, deadline - performance.now())).catch(() => []);
+    const ids = new Set(names.map(name => Number(SESSION_PIPE.exec(name)?.[1])));
+    for (const id of ids) {
+      if (!id || id > 0xffffffff || owned.has(id) || foreign.has(id)) continue;
+      // Without a verified owner an inaccessible or busy pipe does not establish a current-user session.
+      probes.push(probeSession(id, options).then(row => row.status === "connected" ? row : null));
+    }
+  }
+  return { sessions: (await Promise.all(probes)).filter(Boolean), inventoryIncomplete };
 }
 
 function sessionLookupError(code, message) {
@@ -239,16 +346,25 @@ function sessionLookupError(code, message) {
   return error;
 }
 
-// An explicit processId wins; otherwise the only running session is used.
-export async function resolveProcessId(processId, { lister = listSessions } = {}) {
-  if (processId !== undefined) return processId;
-  const sessions = await lister();
-  if (sessions.length === 1) return sessions[0].processId;
-  if (sessions.length === 0) {
-    throw sessionLookupError("REVIT_NOT_RUNNING", `No running Revit ${REVIT_VERSION_NAMES} has the Drive It add-in loaded. Ask the user to start Revit ${REVIT_VERSION_NAMES} and, if Revit asks about Drive It, to choose Always Load; then try again.`);
+export function emptyInventoryError(inventoryIncomplete) {
+  if (inventoryIncomplete) {
+    return sessionLookupError("REVIT_DISCOVERY_FAILED", "Windows process inventory could not be completed and no Revit session answered. Check with the user what is visible in Revit, then retry discovery when there is new information. Never launch another Revit to get past a blocker.");
   }
-  const list = sessions.map(session => `processId ${session.processId} (${session.version ? `Revit ${session.version}` : "busy"})`).join(", ");
-  throw sessionLookupError("MULTIPLE_REVIT_SESSIONS", `Several Revit sessions are running: ${list}. Ask the user which Revit window to use and pass its processId.`);
+  return sessionLookupError("REVIT_NOT_RUNNING", `Windows found no Revit running for this user. If the user says Revit is already open, clarify what they see and recheck. Otherwise ask the user to start Revit ${REVIT_VERSION_NAMES} and choose Always Load if Revit asks about Drive It.`);
+}
+
+// An explicit PID bypasses discovery. Untargeted operations still use a sole usable session.
+export async function resolveProcessId(processId, options) {
+  if (processId !== undefined) return processId;
+  const { sessions, inventoryIncomplete } = await discoverSessions({ ...options, includeDocuments: false });
+  if (sessions.length === 0) throw emptyInventoryError(inventoryIncomplete);
+  const usable = sessions.filter(row => row.status !== "unavailable");
+  if (usable.length === 1) return usable[0].processId;
+  if (usable.length === 0) {
+    throw sessionLookupError("REVIT_UNAVAILABLE", `Revit is running, but no Drive-It pipe answered. ${SESSION_RECOVERY}`);
+  }
+  const list = usable.map(row => `processId ${row.processId} (${row.version ? `Revit ${row.version}` : "busy"})`).join(", ");
+  throw sessionLookupError("MULTIPLE_REVIT_SESSIONS", `Several Revit sessions are running (${list}). Call get_revit_session, match the requested model and pass its processId. If the choice remains unclear, ask the user what project is visible and recheck the existing instance. Never launch another Revit to get past a blocker.`);
 }
 
 function holdError(code, message) {

@@ -12,6 +12,7 @@ import {
 import { lstat, mkdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import path from "node:path";
+import { isSessionConnectionError } from "./session.js";
 import { canonicalPath } from "./workspace.js";
 
 export const REFERENCE_DIRECTORY = "_reference-images";
@@ -576,7 +577,9 @@ export class ReferenceImages {
       } catch (error) {
         if (this.closed) throw captureError("SESSION_CLOSING", "This MCP session is shutting down; no capture was taken.", { stage: "export" });
         if (signal?.aborted) throw captureError("EXPORT_FAILED", "The request was cancelled while Revit was busy; no capture was taken.", { stage: "export" });
-        throw captureError("EXPORT_FAILED", `The capture did not complete in Revit: ${error.message}`, { stage: "export" });
+        const failure = captureError("EXPORT_FAILED", `The capture did not complete in Revit: ${error.message}`, { stage: "export" });
+        failure.sessionConnectionFailed = session === null || isSessionConnectionError(error);
+        throw failure;
       }
       if (this.closed) throw captureError("SESSION_CLOSING", "This MCP session is shutting down; the capture was discarded.", { stage: "export" });
       if (response?.status !== "succeeded") {
