@@ -5,46 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { revitContent, revitContentFolders } from "../server/content.js";
 import { EventEmitter } from "node:events";
-import { listSessions, openPipe, resolveProcessId } from "../server/session.js";
-
-const session = (processId, version = "2026") => ({ processId, version, build: "b", connectionIdentity: `pipe-${processId}` });
-
-test("an explicit processId wins and a single running Revit is used automatically", async () => {
-  assert.equal(await resolveProcessId(42, { lister: async () => { throw new Error("not consulted"); } }), 42);
-  assert.equal(await resolveProcessId(undefined, { lister: async () => [session(7)] }), 7);
-});
-
-test("no Revit or several Revits explain what the user must do", async () => {
-  await assert.rejects(resolveProcessId(undefined, { lister: async () => [] }), error =>
-    error.code === "REVIT_NOT_RUNNING" && /^No running Revit 2026 or 2027 /.test(error.message)
-    && /start Revit 2026 or 2027 /.test(error.message) && /Always Load/.test(error.message));
-  await assert.rejects(resolveProcessId(undefined, { lister: async () => [session(7), session(9)] }), error =>
-    error.code === "MULTIPLE_REVIT_SESSIONS" && /processId 7/.test(error.message) && /processId 9/.test(error.message));
-});
-
-test("Revit 2026 and 2027 sessions are listed side by side with their versions", async () => {
-  const sessions = await listSessions({
-    pipeLister: async () => ["drive-it-7", "drive-it-9"],
-    reader: async processId => session(processId, processId === 7 ? "2026" : "2027"),
-  });
-  assert.deepEqual(sessions.map(row => [row.processId, row.version]).sort(), [[7, "2026"], [9, "2027"]]);
-  await assert.rejects(resolveProcessId(undefined, { lister: async () => sessions }), error =>
-    error.code === "MULTIPLE_REVIT_SESSIONS" && /processId 7 \(Revit 2026\)/.test(error.message) && /processId 9 \(Revit 2027\)/.test(error.message));
-});
-
-test("session listing reads only drive-it pipes and skips stale ones", async () => {
-  const seen = [];
-  const sessions = await listSessions({
-    pipeLister: async () => ["other-pipe", "drive-it-7", "drive-it-9", "drive-it-x"],
-    reader: async processId => {
-      seen.push(processId);
-      if (processId === 9) throw Object.assign(new Error("gone"), { code: "ENOENT" });
-      return session(processId);
-    },
-  });
-  assert.deepEqual(seen.sort(), [7, 9]);
-  assert.deepEqual(sessions.map(row => row.processId), [7]);
-});
+import { openPipe } from "../server/session.js";
 
 test("Revit's installed templates, family template folders, and libraries are listed for the session's version", async (t) => {
   const programData = await mkdtemp(path.join(tmpdir(), "drive-it-content-"));
@@ -139,16 +100,4 @@ test("a busy pipe is waited on for connectWaitMs; an absent one only briefly", a
   const refused = scriptedConnector(["EACCES"]);
   await assert.rejects(openPipe(1, { waitMs: 30_000, connector: refused.connector }), { code: "EACCES" });
   assert.equal(refused.calls.length, 1);
-});
-
-test("a Revit busy serving another client is still found", async () => {
-  const reader = async processId => {
-    if (processId === 7) throw Object.assign(new Error("connect EBUSY"), { code: "EBUSY" });
-    throw Object.assign(new Error("connect ENOENT"), { code: "ENOENT" });
-  };
-  const sessions = await listSessions({ pipeLister: async () => ["drive-it-7", "drive-it-9"], reader });
-  assert.deepEqual(sessions, [{ processId: 7, version: null, build: null, busy: true }]);
-  assert.equal(await resolveProcessId(undefined, { lister: async () => sessions }), 7);
-  await assert.rejects(resolveProcessId(undefined, { lister: async () => [...sessions, session(9)] }), error =>
-    /processId 7 \(busy\)/.test(error.message) && /processId 9 \(Revit 2026\)/.test(error.message));
 });

@@ -99,19 +99,11 @@ test("get_revit_session reports disconnect and validates a Windows pipe", async 
     };
     const result = await call();
     assert.ok(!result.isError, result.content[0].text);
-    const { content, ...session } = result.structuredContent;
+    const { content, guidance, ...session } = result.structuredContent;
+    assert.match(guidance, /open documents could not be read/);
     assert.deepEqual(session, expected);
     assert.ok(Array.isArray(content.projectTemplates));
 
-    // Without a processId, the real \\.\pipe listing finds this session. Other test files run
-    // in parallel and may hold their own drive-it pipes, in which case the ambiguity error must
-    // still name this one.
-    const found = await client.callTool({ name: "get_revit_session", arguments: {} });
-    if (found.isError) {
-      assert.match(found.content[0].text, new RegExp(`Several Revit sessions.*processId ${processId}\\b`));
-    } else {
-      assert.equal(found.structuredContent.processId, processId);
-    }
   }
 });
 
@@ -191,7 +183,7 @@ test("execute_script uses the greeting and newline JSON broker contract", { skip
   assert.equal(envelopes[0].outsideRootApproval, undefined);
 });
 
-test("the session tool finds the only Revit and tells the agent where to work", async (t) => {
+test("session detail tells the agent where to work", async (t) => {
   const base = await mkdtemp(path.join(tmpdir(), "drive-it-find-"));
   t.after(() => rm(base, { recursive: true, force: true }));
   const runtime = new Runtime({ dataDir: base });
@@ -212,7 +204,7 @@ test("the session tool finds the only Revit and tells the agent where to work", 
   t.after(() => client.close());
   await client.listTools();
 
-  const result = await client.callTool({ name: "get_revit_session", arguments: {} });
+  const result = await client.callTool({ name: "get_revit_session", arguments: {processId: 4321} });
   assert.ok(!result.isError, result.content[0].text);
   assert.equal(result.structuredContent.processId, 4321);
   assert.equal(result.structuredContent.workspaceRoot, await runtime.workspace.getRoot());
@@ -234,7 +226,7 @@ test("the session tool finds the only Revit and tells the agent where to work", 
   await freshClient.connect(freshClientTransport);
   t.after(() => freshClient.close());
   await freshClient.listTools();
-  const unset = await freshClient.callTool({ name: "get_revit_session", arguments: {} });
+  const unset = await freshClient.callTool({ name: "get_revit_session", arguments: {processId: 4321} });
   assert.ok(!unset.isError, unset.content[0].text);
   assert.equal(unset.structuredContent.workspaceRoot, null);
   assert.equal(unset.structuredContent.mode, "dev");
@@ -271,7 +263,7 @@ test("the API reference names the selected session's Revit version", async (t) =
 });
 
 test("the server instructions name both supported Revit versions", () => {
-  assert.match(serverInstructions("standard"), /^Drive It drives a live Autodesk Revit 2026 or 2027 session\. /);
+  assert.match(serverInstructions("standard"), /^Drive It drives live Autodesk Revit 2026 or 2027 sessions\. /);
   assert.doesNotMatch(serverInstructions("dev"), /Revit 2026 session/);
 });
 

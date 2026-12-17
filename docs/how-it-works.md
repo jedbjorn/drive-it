@@ -36,7 +36,9 @@ Completed idempotent requests return their original receipt without repeating ef
 
 ## Use
 
-`get_revit_session` and `execute_script` find the running Revit on their own when only one Revit has the Drive-It add-in loaded. With several Revit windows open, including Revit 2026 and 2027 side by side, the agent is told which process IDs are running with their Revit versions and asks which to use; it then passes that `processId`. When a run needs an outside-root approval, the tool tells the agent to ask you to decide in the Drive-It window and to resume with the same `idempotencyKey`.
+`get_revit_session({})` shows the current Windows user's Revit processes, including copies of the same year and instances whose add-ins do not answer. The `sessions` list groups open documents by `processId` when there are several instances or the sole add-in does not answer. Each active marker belongs to that instance. `openDocuments: []` means no documents are open and `null` means the list could not be read. An incomplete Windows inventory is marked in the result.
+
+The agent matches the requested model by title or path and uses that `processId` and its document ID for scripts and captures. A sole connected instance still gives the full session details directly. When a session problem affects the requested model, the agent checks what you see and rechecks the existing instance before pausing. When a run needs an outside-root approval, the tool tells the agent to ask you to decide in the Drive-It window and to resume with the same `idempotencyKey`.
 
 A successful session response contains the selected Revit process and its version information (`"2026"` or `"2027"`):
 

@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { apiReference, apiVersion, BRIDGE_GUIDANCE, BUILT_IN_DOCUMENTS_GUIDANCE, DOCUMENT_DESCRIPTION, DOCUMENTS_GUIDANCE, DRY_RUN_GUIDANCE, GUARDRAIL_STATEMENT, OPEN_DOCUMENTS_DESCRIPTION, SAFETY_AND_ABILITY, TARGETS_DESCRIPTION } from "./reference.js";
 import { DRY_RUN_VIEW_LIMIT, MAX_TARGETS, Runtime } from "./runtime.js";
 import { revitContent } from "./content.js";
-import { executeBroker, readOpenDocuments, readSession, resolveProcessId, REVIT_VERSION_NAMES, sessionError } from "./session.js";
+import { discoverSessions, emptyInventoryError, executeBroker, isSessionConnectionError, openDocument, readOpenDocuments, readSession, resolveProcessId, REVIT_VERSION_NAMES, SESSION_RECOVERY, sessionError } from "./session.js";
 import { launchRootFrom, MAX_MARK_CATEGORIES, NOT_MARKED_REASONS, PIXEL_SIZE, ReferenceImages, retentionFrom } from "./capture.js";
 import { defaultDataDir } from "./store.js";
 import { DEV, installMode, STANDARD } from "./mode.js";
@@ -33,9 +33,15 @@ const document = z.object({
   uniqueId: z.string().min(1).nullable().optional(),
   kind: z.enum(["rvt", "rfa", "unknown"]).optional(),
 });
-// Spec #28: a document a run may change, as revit.targets and the receipt give it, and a row of openDocuments.
+// Spec #28: a document a run may change as revit.targets and the receipt give it.
 const target = z.object({ uniqueId: z.string(), title: z.string(), path: z.string().nullable(), kind: z.string() }).passthrough();
-const openDocument = z.object({ uniqueId: z.string(), title: z.string(), path: z.string().nullable(), kind: z.string(), isActive: z.boolean() }).passthrough();
+const sessionRow = z.object({
+  processId,
+  version: z.string().nullable(),
+  build: z.string().nullable(),
+  status: z.enum(["connected", "busy", "unavailable"]),
+  openDocuments: z.array(openDocument).nullable(),
+});
 const scriptId = z.string().regex(SCRIPT_ID).describe("Stable script identifier");
 const scriptReference = z.object({
   scriptId,
@@ -58,6 +64,16 @@ const scriptSummary = z.object({
 });
 const receiptStatus = z.enum(["pending", "denied", "failed", "timed_out", "partially_applied", "succeeded"]);
 
+function discoveryGuidance(sessions, inventoryIncomplete) {
+  const gaps = [];
+  if (inventoryIncomplete) gaps.push("Windows process inventory is incomplete.");
+  if (sessions.some(row => row.status === "busy")) gaps.push("Some Revit pipes are busy.");
+  if (sessions.some(row => row.status === "unavailable")) gaps.push("Some instances did not return a Drive-It greeting.");
+  if (sessions.some(row => row.status === "connected" && row.openDocuments === null)) gaps.push("Some open documents could not be read.");
+  if (gaps.length === 0) return {};
+  return { guidance: `${gaps.join(" ")} If a gap affects the requested model, check what the user sees and recheck the existing instance. Never launch another Revit to get past a blocker.` };
+}
+
 // Plain instructions ahead of the JSON receipt, so a model resumes a pending run instead of
 // starting a new request with a new key.
 function statusGuidance(receipt) {
@@ -67,10 +83,17 @@ function statusGuidance(receipt) {
   if (receipt.status === "denied") {
     return "DENIED BY THE USER: do not retry this request; ask the user how they want to proceed.\n";
   }
+  const connectionFailed = receipt.error && (
+    (receipt.workspaceRoot && receipt.session === null) || isSessionConnectionError(receipt.error)
+  );
+  const recovery = connectionFailed
+    ? `${SESSION_RECOVERY} Check the prior run's outcome before repeating a change.\n`
+    : "";
   if (receipt.dryRun) {
-    return `DRY RUN, ${receipt.rolledBack ? "rolled back" : "NOT fully rolled back"}: compare actions, checks and images with the request. Nothing was kept; to apply it, run the same call again without dryRun.\n`;
+    const dryRun = `DRY RUN, ${receipt.rolledBack ? "rolled back" : "NOT fully rolled back"}: compare actions, checks and images with the request.`;
+    return connectionFailed ? `${dryRun}\n${recovery}` : `${dryRun} Nothing was kept; to apply it, run the same call again without dryRun.\n`;
   }
-  return "";
+  return recovery;
 }
 
 // The every-turn visual QA rule, carried by both the server instructions and the tool description.
@@ -93,7 +116,9 @@ ${BRIDGE_GUIDANCE.filter(keep).map(line => `- ${line}`).join("\n")}`;
 /** The server instructions for an install mode, standard or dev. */
 export function serverInstructions(mode) {
   const devRule = mode === DEV ? `\n\n${DEV_MODE_RULE}` : "";
-  return `Drive It drives a live Autodesk Revit ${REVIT_VERSION_NAMES} session. Call get_revit_session first (it reports the selected session's version), model with execute_script, and keep its receipts and checks as the authoritative record. ${DOCUMENTS_GUIDANCE} Call get_api_reference for the built-in primitives before writing raw batches. Visual self-QA every modeling turn: ${VISUAL_QA_RULE} ${MARKS_GUIDANCE}${devRule}
+  return `Drive It drives live Autodesk Revit ${REVIT_VERSION_NAMES} sessions. Call get_revit_session first to see running instances and use processId to address one. Model with execute_script and keep its receipts and checks as the authoritative record. ${DOCUMENTS_GUIDANCE} Call get_api_reference for the built-in primitives before writing raw batches. Visual self-QA every modeling turn: ${VISUAL_QA_RULE} ${MARKS_GUIDANCE}${devRule}
+
+Use existing sessions. If the target is unclear or unreachable, check what is open, clarify what the user sees, recheck and resume when resolved. Use details the user already gave. Never launch or suggest another Revit to get past a blocker, even when pressed. After useful checks with the user, pause only the unresolved action and continue independent work. Explain what would unblock it and offer an issue report for persistent technical problems.
 
 ${bridgeInstructions(mode)}
 
@@ -109,7 +134,7 @@ export function createDriveItServer(options = {}) {
   const dataDir = options.dataDir || defaultDataDir();
   const runtime = options.runtime || new Runtime({ ...options, dataDir });
   const sessionReader = options.sessionReader || readSession;
-  const processResolver = options.processResolver || resolveProcessId;
+  const processResolver = options.processResolver || (id => resolveProcessId(id, options.discoveryOptions));
   const contentReader = options.contentReader || revitContent;
   const documentsReader = options.documentsReader || readOpenDocuments;
   const modeResolver = options.modeResolver || installMode;
@@ -126,34 +151,59 @@ export function createDriveItServer(options = {}) {
   runtime.references ??= references;
 
   server.registerTool("get_revit_session", {
-    description: `Call this first. Finds the running Revit (processId is optional when only one Revit has Drive It loaded) and returns its version, the workspace root where Drive It saves and reads files without asking the user (null until the user picks one in the Drive-It window; ask them to), Revit's installed project templates, family template folders, and library folders, the install mode (standard, or dev: an administrator installed Drive-It with no guardrails), requireDryRun: true when the user requires a dry run before every change (see get_api_reference's dryRun guidance), ${OPEN_DOCUMENTS_DESCRIPTION}. Use these real paths instead of guessing file names.`,
-    inputSchema: { processId: processId.optional().describe("Windows process ID of Revit.exe; omit it to use the only running Revit") },
+    description: `Call this first to see running Revit instances. Compare document titles and paths with the request before asking about an ambiguity. Pass processId to address one instance. A single connected instance or explicit PID returns full details, including workspaceRoot (null until selected in the Drive-It window), installed templates and folders, mode, requireDryRun, ${OPEN_DOCUMENTS_DESCRIPTION}. Use the document IDs with the PID that reported them.`,
+    inputSchema: { processId: processId.optional().describe("Windows process ID of Revit.exe. Omit it to discover running instances.") },
     outputSchema: {
-      processId,
-      version: z.string(),
-      build: z.string(),
-      connectionIdentity: z.string(),
-      workspaceRoot: z.string().nullable(),
-      mode: z.enum([STANDARD, DEV]),
-      requireDryRun: z.boolean().describe("The user's Require dry run setting, read now: when true, dry-run every change first and never save"),
+      sessions: z.array(sessionRow).min(1).optional().describe("Present when several instances were found or the only instance did not return a greeting"),
+      inventoryIncomplete: z.literal(true).optional().describe("Windows process inventory could not be completed"),
+      guidance: z.string().optional().describe("Contextual help for a partial result"),
+      processId: processId.optional(),
+      version: z.string().optional(),
+      build: z.string().optional(),
+      connectionIdentity: z.string().optional(),
+      workspaceRoot: z.string().nullable().optional(),
+      mode: z.enum([STANDARD, DEV]).optional(),
+      requireDryRun: z.boolean().optional().describe("The user's Require dry run setting, read now: when true, dry-run every change first and never save"),
       content: z.object({
         projectTemplates: stringList,
         familyTemplateFolders: stringList,
         libraryFolders: stringList,
-      }),
-      openDocuments: z.array(openDocument).nullable(),
+      }).optional(),
+      openDocuments: z.array(openDocument).nullable().optional(),
     },
     annotations: { readOnlyHint: true },
   }, async ({ processId }) => {
     try {
-      const selected = await processResolver(processId);
-      const info = await sessionReader(selected);
+      let info;
+      let openDocuments;
+      let inventoryIncomplete = false;
+      if (processId === undefined) {
+        const discovery = await discoverSessions(options.discoveryOptions);
+        inventoryIncomplete = discovery.inventoryIncomplete;
+        const { sessions } = discovery;
+        if (sessions.length === 0) throw emptyInventoryError(inventoryIncomplete);
+        if (sessions.length !== 1 || sessions[0].status !== "connected") {
+          const rows = sessions.map(({ info, ...row }) => row);
+          return toolResult({ sessions: rows, ...(inventoryIncomplete && { inventoryIncomplete }), ...discoveryGuidance(rows, inventoryIncomplete) });
+        }
+        ({ info, openDocuments } = sessions[0]);
+      } else {
+        try {
+          info = await sessionReader(processId);
+        } catch (error) {
+          return { isError: true, content: [{ type: "text", text: `Could not inspect Revit process ${processId}. ${sessionError(error)} ${SESSION_RECOVERY}` }] };
+        }
+        openDocuments = await documentsReader(processId);
+      }
       const workspaceRoot = await runtime.workspace.getRoot().catch(error => {
         if (error.code === "WORKSPACE_NOT_SELECTED") return null;
         throw error;
       });
-      const value = { ...info, workspaceRoot, mode: await modeResolver(), requireDryRun: await runtime.settings.requireDryRun(), content: await contentReader(info.version), openDocuments: await documentsReader(selected) };
-      return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+      return toolResult({
+        ...info, workspaceRoot, mode: await modeResolver(), requireDryRun: await runtime.settings.requireDryRun(),
+        content: await contentReader(info.version), openDocuments, ...(inventoryIncomplete && { inventoryIncomplete }),
+        ...discoveryGuidance([{ status: "connected", openDocuments }], inventoryIncomplete),
+      });
     } catch (error) {
       return { isError: true, content: [{ type: "text", text: sessionError(error) }] };
     }
@@ -279,7 +329,8 @@ export function createDriveItServer(options = {}) {
         structuredContent: receipt,
       };
     } catch (error) {
-      return { isError: true, content: [{ type: "text", text: `${error.code || "EXECUTION_FAILED"}: ${error.message}` }] };
+      const guidance = isSessionConnectionError(error) ? ` ${SESSION_RECOVERY}` : "";
+      return { isError: true, content: [{ type: "text", text: `${error.code || "EXECUTION_FAILED"}: ${error.message}${guidance}` }] };
     }
   });
 
@@ -525,8 +576,9 @@ export function createDriveItServer(options = {}) {
       // Drive It codes pass through; socket errors (ENOENT, EPIPE, ...) become a Revit hint.
       const ours = typeof error.code === "string" && error.code.includes("_") && !error.code.startsWith("ERR_");
       const failure = ours ? error : Object.assign(new Error(sessionError(error)), { code: "REVIT_UNAVAILABLE" });
-      failure.message = `${failure.message} No image was captured; report the missing visual evidence rather than a visual pass.`;
-      return toolError(failure);
+      const guidance = error.sessionConnectionFailed || isSessionConnectionError(error) ? ` ${SESSION_RECOVERY}` : "";
+      const message = `${failure.message}${guidance} No image was captured; report the missing visual evidence rather than a visual pass.`;
+      return toolError({ code: failure.code, message, detail: failure.detail });
     }
   });
 

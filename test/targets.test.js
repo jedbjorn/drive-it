@@ -316,17 +316,17 @@ test("AC-1 (server): get_revit_session returns openDocuments, or null with the r
   const { runtime } = await fixture(t);
   let list = OPEN;
   const { client: session } = await client(t, { runtime, documentsReader: async () => list });
-  const listed = await session.callTool({ name: "get_revit_session", arguments: {} });
+  const listed = await session.callTool({ name: "get_revit_session", arguments: { processId: 4321 } });
   assert.ok(!listed.isError, listed.content[0].text);
   assert.deepEqual(listed.structuredContent.openDocuments, OPEN);
   assert.equal(listed.structuredContent.openDocuments.filter(row => row.isActive).length, 1);
   list = null;
-  const busy = await session.callTool({ name: "get_revit_session", arguments: {} });
+  const busy = await session.callTool({ name: "get_revit_session", arguments: { processId: 4321 } });
   assert.ok(!busy.isError, busy.content[0].text);
   assert.equal(busy.structuredContent.openDocuments, null);
   assert.equal(busy.structuredContent.version, "2026");
   list = [];
-  assert.deepEqual((await session.callTool({ name: "get_revit_session", arguments: {} })).structuredContent.openDocuments, []);
+  assert.deepEqual((await session.callTool({ name: "get_revit_session", arguments: { processId: 4321 } })).structuredContent.openDocuments, []);
 });
 
 test("AC-11: every Model Guidance text is in the product as written and within its limit, and the schemas declare the new fields", async (t) => {

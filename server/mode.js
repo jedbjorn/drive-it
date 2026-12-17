@@ -14,10 +14,10 @@
 // is consulted. The paths come from the process environment like every other Drive-It path
 // (DRIVE_IT_PYTHON already names the interpreter); the admin-owned marker is what a standard user
 // cannot supply.
-import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { windowsPowerShellJson } from "./powershell.js";
 
 export const STANDARD = "standard";
 export const DEV = "dev";
@@ -86,24 +86,9 @@ $result | ConvertTo-Json -Compress`;
 
 /** { sid, owner, text } for the current Windows user's marker in markerDirectory. */
 export function inspectMarker(markerDirectory, env = process.env) {
-  const powershell = path.win32.join(env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const encoded = Buffer.from(INSPECT_MARKER, "utf16le").toString("base64");
-  // PowerShell 7 puts its own modules on PSModulePath, which Windows PowerShell 5.1 cannot load;
-  // without it, 5.1 uses its default module path.
-  const inherited = Object.fromEntries(Object.entries(env).filter(([name]) => name.toLowerCase() !== "psmodulepath"));
-  return new Promise((resolve, reject) => {
-    execFile(powershell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], {
-      env: { ...inherited, DRIVE_IT_DEV_MARKER_DIRECTORY: markerDirectory },
-      timeout: 20000,
-      windowsHide: true,
-    }, (error, stdout) => {
-      if (error) return reject(error);
-      try {
-        resolve(JSON.parse(stdout));
-      } catch (parseError) {
-        reject(parseError);
-      }
-    });
+  return windowsPowerShellJson(INSPECT_MARKER, {
+    env: { ...env, DRIVE_IT_DEV_MARKER_DIRECTORY: markerDirectory },
+    timeout: 20000,
   });
 }
 

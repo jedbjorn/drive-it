@@ -18,7 +18,7 @@ Without elevation, the install fails with "Dev Mode must be installed from an el
 
 **What is off.** In the worker: the module allowlist, the process, thread and native-loading block, the package-install block, and file mediation, so `open`, `os.*` and `files.*` are plain Python I/O. Outside-root decisions are off in the server and the add-in: every path is allowed, and no decision rows are written. The bridge's refusals (`type_not_allowed`, `member_not_allowed`) are off too, and `x.GetType()` returns a handle to the `System.Type`, so a script can reflect on it (`GetProperty`, `GetMethods`) and pass it back to Revit.
 
-**What stays.** Receipts, run history, idempotent replay and `displayName` all stay. So do the hold, the rollback of a failed run, and the Stop window, and the time limit, the handle cap, and the built-in operations. Scripts still cannot write event or callback implementations. `get_revit_session` and every receipt report `"mode": "dev"`, and the server instructions tell the agent there are no refusals or approvals.
+**What stays.** Receipts, run history, idempotent replay and `displayName` all stay. So do the hold, the rollback of a failed run, and the Stop window, and the time limit, the handle cap, and the built-in operations. Scripts still cannot write event or callback implementations. Full `get_revit_session` details and every receipt report `"mode": "dev"`, and the server instructions tell the agent there are no refusals or approvals.
 
 **Limits found in testing.**
 
