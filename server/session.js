@@ -235,11 +235,22 @@ export function sessionError(error) {
 
 // Revit did not answer in time: what a dialog blocking Revit's thread looks like from here. It follows error.cause, so
 // a wrapped failure (a capture's EXPORT_FAILED) still counts, and it survives serialization into a script receipt.
+// A connect that fails ETIMEDOUT or EBUSY means another Drive-It request still holds the add-in's single pipe instance:
+// on Windows, Node waits about 30 s for a busy pipe and then reports ETIMEDOUT; EBUSY is what is left after the retries.
 export function isRevitStall(error) {
   if (!error) return false;
   return /^(Revit connection timed out\.|Revit disconnected before )/.test(error.message)
-    || (error.code === "RUN_TIMEOUT" && error.message?.startsWith("Revit did not answer within the run's time limit, so its targets could not be checked"))
+    || isHeldPipe(error)
+    || (error.code === "RUN_TIMEOUT" && error.message?.startsWith("Revit did not answer within the run's time limit, so "))
     || isRevitStall(error.cause);
+}
+
+// Also inside a wrapped message ("Revit could not be held for this run: connect ETIMEDOUT …"), and once a script's
+// error has replaced the code, by the pipe name.
+function isHeldPipe(error) {
+  const message = error.message ?? "";
+  return /\bconnect (ETIMEDOUT|EBUSY)\b/.test(message)
+    && (error.code === "ETIMEDOUT" || error.code === "EBUSY" || /\\pipe\\drive-it-\d+\b/.test(message));
 }
 
 // Match transport evidence that also survives serialization into a script receipt.
@@ -445,20 +456,31 @@ export async function readHoldResult(processId, runId, { timeoutMs = 4000, conne
   }
 }
 
+// openHold's error when Revit does not acknowledge hold.begin within the run's time; isRevitStall matches it.
+export const HOLD_NOT_BEGUN_MESSAGE = "Revit did not answer within the run's time limit, so the run could not be held and its Revit call did not run.";
+
 // A run's hold: one pipe connection kept from the run's first bridge call to its end. While it is open the
 // add-in serves nothing else, so other clients wait (EBUSY) as they wait behind any Revit work.
-export async function openHold(processId, { runId, displayName, timeLimitMs, dryRun = false, requireDryRun = null, targets = [], waitMs = timeLimitMs, resultReader = readHoldResult } = {}) {
-  if (process.platform !== "win32") {
+export async function openHold(processId, { runId, displayName, timeLimitMs, dryRun = false, requireDryRun = null, targets = [], waitMs = timeLimitMs, resultReader = readHoldResult, connector } = {}) {
+  if (!connector && process.platform !== "win32") {
     throw new Error("Run the MCP server on the Windows machine hosting Revit.");
   }
-  const pipe = await openPipe(processId, { waitMs });
+  const pipe = await openPipe(processId, { waitMs, connector });
   pipe.setEncoding("utf8");
   const lines = lineReader(pipe, 10 * 1024 * 1024);
-  // Revit may be busy before it can enter the hold; the run's own time bounds the wait.
-  const timer = setTimeout(() => pipe.destroy(), Math.max(1, timeLimitMs));
+  // Revit may be busy before it can enter the hold; the run's own time bounds the wait. The timer expiring (Revit's
+  // thread never acknowledged hold.begin, a dialog open before the run, say) is a stall; the add-in closing is not.
+  let expired = false;
+  const timer = setTimeout(() => {
+    expired = true;
+    pipe.destroy();
+  }, Math.max(1, timeLimitMs));
+  const closedBeforeHeld = () => expired
+    ? holdError("RUN_TIMEOUT", HOLD_NOT_BEGUN_MESSAGE)
+    : holdError("HOLD_LOST", "Revit closed the connection before the hold began.");
   try {
     const session = await lines.next();
-    if (session === null) throw holdError("HOLD_LOST", "Revit closed the connection before the hold began.");
+    if (session === null) throw closedBeforeHeld();
     validateSession(JSON.parse(session), processId);
     // A dry run's hold says so, for the status window and its refusals (spec #13 "How It Works"). Only a dry run
     // sends the flag: an add-in from before dry runs refuses a hold with a member it does not know, so a real run's
@@ -469,7 +491,7 @@ export async function openHold(processId, { runId, displayName, timeLimitMs, dry
     const hold = { displayName: displayName ?? null, timeLimitMs, ...(dryRun ? { dryRun: true } : {}), ...(requireDryRun ? { requireDryRun } : {}), targets };
     pipe.write(`${JSON.stringify({ id: runId, type: "hold.begin", hold })}\n`);
     const reply = await lines.next();
-    if (reply === null) throw holdError("HOLD_LOST", "Revit closed the connection before the hold began.");
+    if (reply === null) throw closedBeforeHeld();
     const begun = JSON.parse(reply);
     if (begun.status !== "held") throw holdError(begun.error?.code || "HOLD_REFUSED", begun.error?.message || "Revit did not hold the run.");
     return new HoldConnection({ pipe, lines, processId, runId, begun: begun.hold, resultReader });
@@ -517,6 +539,14 @@ class HoldConnection {
     return result;
   }
 
+  // The server stops waiting for an add-in that does not answer (Revit's thread blocked inside a call, by a dialog
+  // say): the connection closes, and the add-in ends the hold, rolling back, when its thread is free again.
+  abandon() {
+    this.abandoned = true;
+    this.closing = true;
+    this.pipe.destroy();
+  }
+
   // Ends the hold, committing or rolling back, and returns the add-in's summary. After a loss it reads the
   // outcome the add-in kept. Repeated calls return the same summary. A succeeded dry run adds what the add-in
   // reads before its rollback: { dryRun: { actions, export } }.
@@ -532,6 +562,7 @@ class HoldConnection {
           if (error.code !== "HOLD_LOST") throw error;
         }
       }
+      if (this.abandoned) throw holdError("HOLD_ABANDONED", "Drive-It stopped waiting for Revit to end this hold.");
       this.closing = true;
       this.pipe.destroy();
       return this.resultReader(this.processId, this.runId);

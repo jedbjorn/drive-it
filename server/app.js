@@ -85,7 +85,9 @@ function statusGuidance(receipt) {
     ? `${sessionRecovery(receipt.error)} Check the prior run's outcome before repeating a change.\n`
     : "";
   if (receipt.dryRun) {
-    const dryRun = `DRY RUN, ${receipt.rolledBack ? "rolled back" : "NOT fully rolled back"}: compare actions, checks and images with the request.`;
+    // Drive-It stopped waiting for Revit to end the hold (receipt.error.requestedEnd): the rollback is not confirmed.
+    const rollback = receipt.rolledBack ? "rolled back" : receipt.error?.requestedEnd ? "rollback NOT confirmed" : "NOT fully rolled back";
+    const dryRun = `DRY RUN, ${rollback}: compare actions, checks and images with the request.`;
     return connectionFailed ? `${dryRun}\n${recovery}` : `${dryRun} Nothing was kept; to apply it, run the same call again without dryRun.\n`;
   }
   return recovery;
@@ -189,9 +191,8 @@ export function createDriveItServer(options = {}) {
         try {
           info = await sessionReader(processId);
         } catch (error) {
-          // A pipe still busy after the retries is the same stall discovery reports as busy (decision #110).
-          const hint = error.code === "EBUSY" ? `${REVIT_DIALOG_HINT} ` : "";
-          return { isError: true, content: [{ type: "text", text: `Could not inspect Revit process ${processId}. ${sessionError(error)} ${hint}${sessionRecovery(error)}` }] };
+          // A pipe still held by another request is the same stall discovery reports as busy (decision #110).
+          return { isError: true, content: [{ type: "text", text: `Could not inspect Revit process ${processId}. ${sessionError(error)} ${sessionRecovery(error)}` }] };
         }
         openDocuments = await documentsReader(processId);
       }
