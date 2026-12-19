@@ -458,11 +458,11 @@ export async function readHoldResult(processId, runId, { timeoutMs = 4000, conne
 
 // A run's hold: one pipe connection kept from the run's first bridge call to its end. While it is open the
 // add-in serves nothing else, so other clients wait (EBUSY) as they wait behind any Revit work.
-export async function openHold(processId, { runId, displayName, timeLimitMs, dryRun = false, requireDryRun = null, targets = [], waitMs = timeLimitMs, resultReader = readHoldResult } = {}) {
-  if (process.platform !== "win32") {
+export async function openHold(processId, { runId, displayName, timeLimitMs, dryRun = false, requireDryRun = null, targets = [], waitMs = timeLimitMs, resultReader = readHoldResult, connector } = {}) {
+  if (!connector && process.platform !== "win32") {
     throw new Error("Run the MCP server on the Windows machine hosting Revit.");
   }
-  const pipe = await openPipe(processId, { waitMs });
+  const pipe = await openPipe(processId, { waitMs, connector });
   pipe.setEncoding("utf8");
   const lines = lineReader(pipe, 10 * 1024 * 1024);
   // Revit may be busy before it can enter the hold; the run's own time bounds the wait.
@@ -528,6 +528,14 @@ class HoldConnection {
     return result;
   }
 
+  // The server stops waiting for an add-in that does not answer (Revit's thread blocked inside a call, by a dialog
+  // say): the connection closes, and the add-in ends the hold, rolling back, when its thread is free again.
+  abandon() {
+    this.abandoned = true;
+    this.closing = true;
+    this.pipe.destroy();
+  }
+
   // Ends the hold, committing or rolling back, and returns the add-in's summary. After a loss it reads the
   // outcome the add-in kept. Repeated calls return the same summary. A succeeded dry run adds what the add-in
   // reads before its rollback: { dryRun: { actions, export } }.
@@ -543,6 +551,7 @@ class HoldConnection {
           if (error.code !== "HOLD_LOST") throw error;
         }
       }
+      if (this.abandoned) throw holdError("HOLD_ABANDONED", "Drive-It stopped waiting for Revit to end this hold.");
       this.closing = true;
       this.pipe.destroy();
       return this.resultReader(this.processId, this.runId);

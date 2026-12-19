@@ -87,6 +87,13 @@ export const REQUIRE_DRY_RUN_MESSAGES = Object.freeze({
 // Spec #28 "The Call": targets names 1 to 50 open documents by uniqueId.
 export const MAX_TARGETS = 50;
 
+// How long past the run's deadline the server waits for Revit to end a hold. The add-in checks its own deadline only
+// between Revit calls, on Revit's thread; a call stuck behind a modal Revit dialog never gets there, so without this
+// bound the run, and its tool call, would never return. The margin leaves room for a legitimate commit or rollback.
+export const HOLD_END_MARGIN_MS = 30000;
+// The receipt's error when the hold did not end in time; isRevitStall (session.js) matches its opening words.
+export const HOLD_UNANSWERED_MESSAGE = "Revit did not answer within the run's time limit, so what it kept of this run could not be checked. Drive-It closed its connection; when Revit's thread is free, the add-in ends the hold and rolls back the run's changes since its last save.";
+
 function invalidArguments(message) {
   const error = new Error(message);
   error.code = "invalid_arguments";
@@ -149,7 +156,7 @@ function transactionLine(transaction) {
 }
 
 export class Runtime {
-  constructor({ dataDir = defaultDataDir(), pythonPath, brokerExecutor = executeBroker, holdOpener = openHold, sessionReader = readSession, documentReader = readDocuments, workerRunner = runWorker, scriptResolver, scripts, modeResolver = installMode, references = null } = {}) {
+  constructor({ dataDir = defaultDataDir(), pythonPath, brokerExecutor = executeBroker, holdOpener = openHold, sessionReader = readSession, documentReader = readDocuments, workerRunner = runWorker, scriptResolver, scripts, modeResolver = installMode, references = null, holdEndMarginMs = HOLD_END_MARGIN_MS } = {}) {
     this.workspace = new WorkspaceStore(dataDir);
     this.history = new HistoryStore(dataDir);
     this.settings = new SettingsStore(dataDir);
@@ -161,6 +168,7 @@ export class Runtime {
     this.sessionReader = sessionReader;
     this.documentReader = documentReader;
     this.workerRunner = workerRunner;
+    this.holdEndMarginMs = holdEndMarginMs;
     // Spec #13 D12: one file per dry run a real run has taken, created exclusively, so one dry run allows one real run.
     this.rehearsals = path.join(dataDir, "rehearsals");
     this.scripts = scripts || new ScriptCatalog({ workspace: this.workspace, history: this.history });
@@ -624,14 +632,14 @@ export class Runtime {
     const evidence = dry && receipt.status === "succeeded";
     const slots = evidence ? await this.stageDryRunImages(context) : [];
     try {
-      summary = await hold.end(dry || receipt.status !== "succeeded" ? "rollback" : "commit", evidence ? {
+      summary = await this.endWithin(hold, context, dry || receipt.status !== "succeeded" ? "rollback" : "commit", evidence ? {
         dryRun: {
           actions: true,
           export: slots.length ? { ...this.exportRequest(context.dryRun), targets: slots.map(slot => slot.target) } : null,
         },
       } : undefined);
     } catch {
-      // Revit is gone; what it kept is unknown.
+      // Revit is gone, or did not answer in time (context.unanswered); what it kept is unknown.
     }
     receipt.held = { ms: summary?.ms ?? Date.now() - context.heldAt, calls: summary?.calls ?? context.heldCalls };
     receipt.warnings = summary?.warnings ?? [];
@@ -656,8 +664,35 @@ export class Runtime {
     if (failedDocuments.length) this.documentsFailed(receipt, failedDocuments);
   }
 
+  // hold.end, bounded by the run's deadline plus a margin. Past it the server stops waiting: it closes the held
+  // connection, so the add-in rolls back when its thread is free, and the run ends with the RUN_TIMEOUT the dialog
+  // hint covers (decision #110). Revit's thread may be blocked inside a call (a modal dialog), where the add-in
+  // cannot reach its own deadline check, and hold.end queues behind that call.
+  endWithin(hold, context, outcome, extra) {
+    const ending = hold.end(outcome, extra);
+    let timer;
+    const bound = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        context.unanswered = Object.assign(new Error(HOLD_UNANSWERED_MESSAGE), { code: "RUN_TIMEOUT" });
+        hold.abandon?.();
+        reject(context.unanswered);
+      }, Math.max(0, context.deadline - Date.now()) + this.holdEndMarginMs);
+    });
+    // The end may still settle after the bound; it has no one left to tell.
+    ending.catch(() => {});
+    return Promise.race([ending, bound]).finally(() => clearTimeout(timer));
+  }
+
   // A run that succeeded, but whose hold the add-in ended on its own (Stop, deadline), or Revit is gone.
+  // When Revit did not answer the end in time, the run timed out whatever the script did; its earlier error is the cause.
   holdEndedEarly(receipt, context, summary) {
+    if (context.unanswered) {
+      receipt.status = "timed_out";
+      if (receipt.error?.message !== HOLD_UNANSWERED_MESSAGE) {
+        receipt.error = { code: "RUN_TIMEOUT", message: HOLD_UNANSWERED_MESSAGE, ...(receipt.error ? { cause: receipt.error } : {}) };
+      }
+      return;
+    }
     const code = summary?.outcome === "stopped_by_user" ? "stopped_by_user" : summary?.outcome === "timed_out" ? "RUN_TIMEOUT" : "HOLD_LOST";
     receipt.status = code === "RUN_TIMEOUT" ? "timed_out" : "failed";
     receipt.error = {
@@ -704,7 +739,7 @@ export class Runtime {
   async endDryRun(receipt, context, summary, failedDocuments, slots) {
     context.rolledBack = Boolean(summary) && failedDocuments.length === 0
       && (summary.documents || []).every(document => document.state === "rolled_back");
-    if (receipt.status === "succeeded" && summary?.outcome !== "rolled_back") this.holdEndedEarly(receipt, context, summary);
+    if ((receipt.status === "succeeded" && summary?.outcome !== "rolled_back") || context.unanswered) this.holdEndedEarly(receipt, context, summary);
     if (failedDocuments.length) this.documentsFailed(receipt, failedDocuments);
     // Keep the broker's open-instance identity for the rehearsal guard, even when there is no filesystem path.
     receipt.changedDocuments = (summary?.documents || []).map(document => ({
