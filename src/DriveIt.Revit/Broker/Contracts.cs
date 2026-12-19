@@ -247,6 +247,8 @@ public sealed class BrokerResponse
     /// </summary>
     public List<EffectPosition>? EffectDocuments { get; set; }
     public ErrorReceipt? Error { get; set; }
+    /// <summary>Spec #33: Revit dialogs met while this request was served, with Auto-dismiss Revit dialogs on; null when none.</summary>
+    public List<DialogRecord>? Dialogs { get; set; }
 }
 
 public sealed class EffectPosition

@@ -33,13 +33,14 @@ try {
   else if (area === "workspace" && action === "set" && value) print({ root: await workspace.setRoot(value) });
   else if (area === "history" && action === "list") print(await history.list());
   else if (area === "history" && action === "get" && value) print(await history.get(value));
-  else if (area === "settings" && action === "get") print({ ...await settings.get(), requireDryRun: await settings.requireDryRun() });
+  else if (area === "settings" && action === "get") print({ ...await settings.get(), requireDryRun: await settings.requireDryRun(), autoDismissDialogs: await settings.autoDismissDialogs() });
   else if (area === "settings" && action === "set-time-limit" && value) print(await settings.setScriptTimeLimitSeconds(value));
   else if (area === "settings" && action === "set-require-dry-run" && value) print(await settings.setRequireDryRun(value));
+  else if (area === "settings" && action === "set-auto-dismiss-dialogs" && value) print(await settings.setAutoDismissDialogs(value));
   else if (area === "staged" && action === "get") print(await stagedDryRun(history, await workspace.getRoot().catch(() => null)));
   else if (area === "clients" && action === "detect") print(await detect(value));
   else {
-    console.error("Usage: node server/operator.js workspace get|set [path] | history list|get [runId] | settings get|set-time-limit [seconds]|set-require-dry-run on|off | staged get | clients detect [mcp.json]");
+    console.error("Usage: node server/operator.js workspace get|set [path] | history list|get [runId] | settings get|set-time-limit [seconds]|set-require-dry-run on|off|set-auto-dismiss-dialogs on|off | staged get | clients detect [mcp.json]");
     process.exitCode = 2;
   }
 } catch (error) {

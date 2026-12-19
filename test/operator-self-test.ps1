@@ -12,7 +12,7 @@
 # where the window reads the install mode, so Claude Code's ~\.claude.json stays the real one, which the
 # install itself already registers.
 # -StagedActions adds spec #13 AC-18's window half and the Require dry run switch: it turns the setting on
-# and off, fails a save, and writes dry-run receipts into run history, so run it only with DRIVE_IT_DATA_DIR
+# and off (then Auto-dismiss Revit dialogs, spec #33), fails a save, and writes dry-run receipts into run history, so run it only with DRIVE_IT_DATA_DIR
 # set to a throwaway directory. With -Screenshots it also saves the switch, its failed save, every state of Staged
 # Actions mode and the run history with its dry-run rows.
 
@@ -223,6 +223,8 @@ function Assert-OperatorStaged {
         failedSaveReverts   = -not [string]::IsNullOrEmpty($staged.failedSave.error) -and [bool]$staged.failedSave.switchOn -and [bool]$staged.failedSave.switcherShown
         savedOff            = -not $staged.turnedOff.switchOn -and -not $staged.turnedOff.stored -and $null -eq $staged.turnedOff.error
         offReturnsHome      = -not $staged.offAgain.switcherShown -and $staged.offAgain.mode -eq 'Home'
+        autoDismissSavedOn  = -not $staged.dismissOn.switchBefore -and [bool]$staged.dismissOn.switchOn -and [bool]$staged.dismissOn.stored -and -not $staged.dismissOn.requireDryRun -and $null -eq $staged.dismissOn.error -and (@($staged.dismissOn.rows) -contains 'Auto-dismiss Revit dialogs')
+        autoDismissSavedOff = -not $staged.dismissOff.switchOn -and -not $staged.dismissOff.stored -and $null -eq $staged.dismissOff.error
     }
     $failed = @($checks.Keys | Where-Object { -not $checks[$_] })
     if ($failed.Count -gt 0) {

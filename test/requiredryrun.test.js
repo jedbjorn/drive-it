@@ -130,9 +130,9 @@ test("the setting reads off when missing or malformed, saves on and off, and kee
 test("operator.js settings set-require-dry-run on|off, and settings get returns it", async (t) => {
   const { dataDir } = await fixture(t);
   const cli = args => execute(process.execPath, [operator, ...args], { env: { ...process.env, DRIVE_IT_DATA_DIR: dataDir } });
-  assert.deepEqual(JSON.parse((await cli(["settings", "get"])).stdout), { scriptTimeLimitSeconds: 120, requireDryRun: false });
+  assert.deepEqual(JSON.parse((await cli(["settings", "get"])).stdout), { scriptTimeLimitSeconds: 120, requireDryRun: false, autoDismissDialogs: false });
   assert.deepEqual(JSON.parse((await cli(["settings", "set-require-dry-run", "on"])).stdout), { requireDryRun: true });
-  assert.deepEqual(JSON.parse((await cli(["settings", "get"])).stdout), { scriptTimeLimitSeconds: 120, requireDryRun: true });
+  assert.deepEqual(JSON.parse((await cli(["settings", "get"])).stdout), { scriptTimeLimitSeconds: 120, requireDryRun: true, autoDismissDialogs: false });
   await assert.rejects(cli(["settings", "set-require-dry-run", "maybe"]), error => {
     assert.match(error.stderr, /^INVALID_SETTING: Require dry run takes on or off/);
     return true;

@@ -304,6 +304,8 @@ public sealed class RevitBroker
         {
             var next = run;
             run = null;
+            // Spec #33: the gate is open for the whole hold; its dialogs go to the hold's summary.
+            using var dialogs = DialogGate.Enter(next?.Dialogs);
             next?.Serve(application, dispatcher);
         }
 
@@ -337,18 +339,34 @@ public sealed class RevitBroker
             }
             if (taken is not { } item)
                 return;
+            string reply;
+            var dialogs = DialogGate.Enter();
             try
             {
-                item.Reply.TrySetResult(dispatcher.ListDocuments(application, item.Id, item.Request).ToJsonString());
+                reply = dispatcher.ListDocuments(application, item.Id, item.Request).ToJsonString();
             }
             catch (RequestRejectedException exception)
             {
-                item.Reply.TrySetResult(InvalidRequest(item.Id, exception.Code, exception.Message, DocumentsRequestType));
+                reply = InvalidRequest(item.Id, exception.Code, exception.Message, DocumentsRequestType);
             }
             catch (Exception exception)
             {
-                item.Reply.TrySetResult(InvalidRequest(item.Id, "revit_operation_failed", exception.Message, DocumentsRequestType));
+                reply = InvalidRequest(item.Id, "revit_operation_failed", exception.Message, DocumentsRequestType);
             }
+            finally
+            {
+                dialogs.Dispose();
+            }
+            item.Reply.TrySetResult(WithDialogs(reply, dialogs.Dialogs));
+        }
+
+        /// <summary>Spec #33: the reply with the dialogs met while serving it, when there were any.</summary>
+        private static string WithDialogs(string reply, List<DialogRecord>? dialogs)
+        {
+            if (dialogs is null || JsonNode.Parse(reply) is not JsonObject node)
+                return reply;
+            node["dialogs"] = JsonSerializer.SerializeToNode(dialogs, JsonOptions);
+            return node.ToJsonString();
         }
 
         public string GetName() => "Drive It open documents";
@@ -372,25 +390,31 @@ public sealed class RevitBroker
             if (request is null)
                 return;
 
+            BrokerResponse response;
+            var dialogs = DialogGate.Enter();
             try
             {
-                Completion.SetResult(dispatcher.Dispatch(application, request));
+                response = dispatcher.Dispatch(application, request);
             }
             catch (Exception exception)
             {
-                Completion.SetResult(new BrokerResponse
+                response = new BrokerResponse
                 {
                     Id = request.Id,
                     Type = request.Type == DocumentDispatcher.CaptureRequestType ? request.Type : "model.execute",
                     WorkspaceRoot = request.WorkspaceRoot,
                     Status = "failed",
                     Error = new ErrorReceipt { Code = "revit_operation_failed", Message = exception.Message },
-                });
+                };
             }
             finally
             {
+                dialogs.Dispose();
                 request = null;
             }
+            // Spec #33: the dialogs met while serving it, omitted when none.
+            response.Dialogs = dialogs.Dialogs;
+            Completion.SetResult(response);
         }
 
         public string GetName() => "Drive It typed Revit operations";
