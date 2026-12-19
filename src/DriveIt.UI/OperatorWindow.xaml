@@ -610,6 +610,33 @@
                         </Border>
 
                         <!--
+                            Auto-dismiss Revit dialogs (spec #33, decision #111): saved at once on click, like Require dry
+                            run; on failure the switch returns to the stored value and the error shows here.
+                        -->
+                        <Border x:Name="AutoDismissDialogsRow" Style="{StaticResource Panel}" Margin="0,0,0,12">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <TextBlock Style="{StaticResource SectionText}" VerticalAlignment="Center" Margin="0" Text="Auto-dismiss Revit dialogs" />
+                                <CheckBox x:Name="AutoDismissDialogsSwitch" Grid.Column="1" Style="{StaticResource SwitchToggle}"
+                                          VerticalAlignment="Center" Click="OnAutoDismissDialogsClicked"
+                                          AutomationProperties.Name="Auto-dismiss Revit dialogs" AutomationProperties.AutomationId="AutoDismissDialogsSwitch" />
+                                <TextBlock x:Name="AutoDismissDialogsErrorLine" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,6,0,0"
+                                           Style="{StaticResource ErrorText}" Visibility="Collapsed"
+                                           AutomationProperties.Name="Auto-dismiss Revit dialogs error" />
+                                <TextBlock x:Name="AutoDismissDialogsHelp" Grid.Row="2" Grid.ColumnSpan="2" Margin="0,6,0,0"
+                                           Style="{StaticResource MutedText}" TextWrapping="Wrap" />
+                            </Grid>
+                        </Border>
+
+                        <!--
                             Agents (spec #23 "Detect Agents"): the installer's MCP client registration on demand,
                             for a Claude or ChatGPT installed after Drive-It. One plain line per client.
                         -->
