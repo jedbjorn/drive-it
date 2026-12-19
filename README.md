@@ -41,9 +41,9 @@ Drive-It connects a Model Context Protocol (MCP) client to Autodesk Revit 2026 o
 - **Require dry run and Staged Actions.** An optional setting makes the agent rehearse every change before it runs for real and stops the agent from saving. While it is on, the Drive-It window shows the latest dry run for you to review ([Require dry run](https://github.com/jedbjorn/drive-it/blob/main/docs/dry-run.md#require-dry-run)).
 - **View capture with element marks.** The agent exports a Revit view to a PNG to check its own work, optionally with numbered marks identifying elements ([View capture](https://github.com/jedbjorn/drive-it/blob/main/docs/view-capture.md)).
 - **Script library.** Each workspace keeps a library of saved scripts with immutable revisions. A draft becomes active only after a checked, successful run ([Script library](https://github.com/jedbjorn/drive-it/blob/main/docs/script-library.md)).
-- **Receipts and run history.** Every run leaves a durable receipt: its changes, affected elements and files, checks, and outcome. A retried request returns its original receipt instead of repeating the work ([Workspace and outside-root decisions](https://github.com/jedbjorn/drive-it/blob/main/docs/how-it-works.md#workspace-and-outside-root-decisions)).
-- **A workspace boundary.** Work inside the workspace folder needs no prompt. A write outside it waits for your one-time approval in the Drive-It window ([Workspace and outside-root decisions](https://github.com/jedbjorn/drive-it/blob/main/docs/how-it-works.md#workspace-and-outside-root-decisions)).
-- **The Drive-It window.** You can open it from the Start Menu or from Revit's Add-Ins tab. Use it to pick the workspace, approve or deny requests, browse run history, and review staged dry runs. Its settings cover the script time limit, Require dry run, and **Detect agents** ([The Drive-It window](https://github.com/jedbjorn/drive-it/blob/main/docs/install.md#the-drive-it-window)).
+- **Receipts and run history.** Every run leaves a durable receipt: its changes, affected elements and files, checks, and outcome. A retried request returns its original receipt instead of repeating the work ([Workspace and run history](https://github.com/jedbjorn/drive-it/blob/main/docs/how-it-works.md#workspace-and-run-history)).
+- **A home folder, not a boundary.** The workspace folder holds the script library. Scripts read and write any file your Windows account can reach, and nothing waits for a prompt in the Drive-It window; your agent app's own tool approval decides what runs. Every file a run touches is on its receipt ([Workspace and run history](https://github.com/jedbjorn/drive-it/blob/main/docs/how-it-works.md#workspace-and-run-history)).
+- **The Drive-It window.** You can open it from the Start Menu or from Revit's Add-Ins tab. Use it to pick the workspace, browse run history, and review staged dry runs. Its settings cover the script time limit, Require dry run, and **Detect agents** ([The Drive-It window](https://github.com/jedbjorn/drive-it/blob/main/docs/install.md#the-drive-it-window)).
 - **A one-step install.** A per-user installer that needs no administrator account brings its own Node.js and Python runtimes and registers Drive-It with Claude Desktop, Claude Code, Codex CLI and the ChatGPT desktop app ([Install](https://github.com/jedbjorn/drive-it/blob/main/docs/install.md)).
 - **Dev Mode.** An administrator-installed mode with every guardrail off, for driving Revit on a disposable VM over SSH ([Dev Mode](https://github.com/jedbjorn/drive-it/blob/main/docs/dev-mode.md)).
 
@@ -52,7 +52,7 @@ Drive-It connects a Model Context Protocol (MCP) client to Autodesk Revit 2026 o
 The Unguided alpha exposes these stdio MCP tools:
 
 - `get_revit_session` shows your running Revit instances, including multiple copies of the same year, and the readable open documents for each PID. A single connected instance or an explicit `processId` returns full details, including the workspace root and installed templates and folders.
-- `execute_script` runs inline Python, or a saved script revision from the workspace library, in an isolated fixed Python worker. Every call carries a required `displayName`: one plain-language line the agent writes for you, such as "Add Level 3 at 24 ft to the tower model". It is kept on the run receipt and on any outside-root request, and the operator surface lists runs and requests by it. `targets` names the open documents the run may change (see [How it works](https://github.com/jedbjorn/drive-it/blob/main/docs/how-it-works.md#document-targets)), and `dryRun` rehearses the script and rolls it back (see [Dry run](https://github.com/jedbjorn/drive-it/blob/main/docs/dry-run.md)).
+- `execute_script` runs inline Python, or a saved script revision from the workspace library, in an isolated fixed Python worker. Every call carries a required `displayName`: one plain-language line the agent writes for you, such as "Add Level 3 at 24 ft to the tower model". It is kept on the run receipt, and the Drive-It window lists runs by it. `targets` names the open documents the run may change (see [How it works](https://github.com/jedbjorn/drive-it/blob/main/docs/how-it-works.md#document-targets)), and `dryRun` rehearses the script and rolls it back (see [Dry run](https://github.com/jedbjorn/drive-it/blob/main/docs/dry-run.md)).
 - `save_script`, `search_scripts`, `get_script`, `promote_script`, and `retire_script` manage the workspace script library (see [Script library](https://github.com/jedbjorn/drive-it/blob/main/docs/script-library.md)).
 - `capture_revit_view` exports an existing Revit view to a PNG and returns the image so the agent can check its own work (see [View capture](https://github.com/jedbjorn/drive-it/blob/main/docs/view-capture.md)).
 - `get_api_reference` returns local, versioned references for the callable Drive-It file, check, and Revit operations. The version names the selected Revit session's version (for example `revit-2027-alpha.4`); with no session selected it names both supported versions, whose built-in operations are the same. `get_guidance` is not registered.
@@ -79,7 +79,7 @@ What the bridge lets a script do, and what it costs:
 3. Revit is paused while a bridge run is in progress, up to the run's time limit. A window says so and offers Stop.
 4. If a bridge run fails, is stopped or times out, its changes are rolled back. Changes before a save in the same run are kept.
 5. A successful run is one undo entry in Revit.
-6. File and system access is limited by rules that are a guardrail, not a guarantee. Run scripts from sources you trust.
+6. Scripts read and write any file you can. Other system access is limited by rules that are a guardrail, not a guarantee. Run scripts from sources you trust.
 7. Bridge scripts are written against one Revit version's API and may need changes for another.
 8. A long task runs as many scripts. The time limit applies to each one, Revit is free between them, and each is its own undo entry. The limit is set in the Drive-It window.
 
@@ -117,7 +117,7 @@ The [install guide](https://github.com/jedbjorn/drive-it/blob/main/docs/install.
 
 | Document | What it covers |
 |---|---|
-| [How it works](https://github.com/jedbjorn/drive-it/blob/main/docs/how-it-works.md) | Document targets, workspace and outside-root decisions, run history, session selection |
+| [How it works](https://github.com/jedbjorn/drive-it/blob/main/docs/how-it-works.md) | Document targets, workspace and run history, session selection |
 | [Scripting](https://github.com/jedbjorn/drive-it/blob/main/docs/scripting.md) | The Python environment and the built-in primitives |
 | [Revit API bridge](https://github.com/jedbjorn/drive-it/blob/main/docs/api-bridge.md) | Calling Revit's modeling API from a script, and its guardrails |
 | [Dry run](https://github.com/jedbjorn/drive-it/blob/main/docs/dry-run.md) | Rehearsing a script, workshared models, Require dry run and Staged Actions |

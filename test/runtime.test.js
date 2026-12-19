@@ -134,10 +134,12 @@ test("fixed stdlib imports work without reference services or package changes", 
   }));
   assert.equal(receipt.status, "succeeded", JSON.stringify(receipt));
   assert.deepEqual(receipt.result, { root: 3, dialect: "," });
-  assert.deepEqual(receipt.policyDecisionIds, []);
+  // Decision #107: new receipts carry no outside-root decision fields.
+  assert.equal("policyDecisionIds" in receipt, false);
+  assert.equal("policyRequests" in receipt, false);
 });
 
-test("in-root create, overwrite, rename, move, and delete need no decisions", async (t) => {
+test("in-root create, overwrite, rename, move, and delete are recorded as changes", async (t) => {
   const { root, runtime } = await fixture(t);
   const source = `
 files.write(args["a"], "one")
@@ -155,44 +157,100 @@ files.delete(args["c"])
   assert.equal(receipt.result, "two");
   assert.equal(await exists(path.join(root, "c.txt")), false);
   assert.deepEqual(receipt.changes.map(effect => effect.operation), ["write_file", "write_file", "rename_file", "move_file", "delete_file"]);
-  assert.deepEqual(await runtime.decisions.list(), []);
 });
 
-test("the run display name is kept on the receipt, its decision, and history", async (t) => {
+test("the run display name is kept on the receipt and in history", async (t) => {
   const { root, outside, runtime } = await fixture(t);
   const displayName = "Copy the client spec sheet into the project";
-  const pending = await runtime.execute(request(root, {
+  const named = await runtime.execute(request(root, {
     idempotencyKey: "named-run",
     displayName,
     source: "files.write(args[\"path\"], \"x\")",
     arguments: { path: path.join(outside, "named.txt") },
   }));
-  assert.equal(pending.status, "pending");
-  assert.equal(pending.displayName, displayName);
-  const decision = (await runtime.decisions.list()).find(row => row.runId === pending.runId);
-  assert.equal(decision.displayName, displayName);
-  assert.equal((await runtime.history.get(pending.runId)).displayName, displayName);
+  assert.equal(named.status, "succeeded", JSON.stringify(named));
+  assert.equal(named.displayName, displayName);
+  assert.equal((await runtime.history.get(named.runId)).displayName, displayName);
   const unnamed = await runtime.execute(request(root, { idempotencyKey: "unnamed-run" }));
   assert.equal(unnamed.displayName, null);
 });
 
-test("outside-root denial leaves the target unchanged", async (t) => {
-  const { root, outside, runtime } = await fixture(t);
-  const target = path.join(outside, "denied.txt");
-  const source = "files.write(args[\"path\"], \"not allowed\")";
-  const pending = await runtime.execute(request(root, { source, arguments: { path: target } }));
-  assert.equal(pending.status, "pending");
-  assert.equal(pending.policyRequests[0].paths[0], target);
-  assert.equal(await exists(target), false);
-  const decision = (await runtime.decisions.list())[0];
-  await runtime.decisions.decide(decision.id, false);
-  const denied = await runtime.execute(request(root, { source, arguments: { path: target } }));
-  assert.equal(denied.status, "denied");
-  assert.equal(denied.runId, pending.runId);
-  assert.equal(await exists(target), false);
+// Spec #33 A1 (decision #107): standard mode reads and writes outside the workspace with no approval, as Dev Mode does,
+// and still records every file effect on the receipt.
+test("outside the root, standard mode reads and writes with no approval and records the effects", async (t) => {
+  const { root, outside, dataDir, runtime } = await fixture(t);
+  const viaFiles = path.join(outside, "files.txt");
+  const viaOpen = path.join(outside, "open.txt");
+  const existing = path.join(outside, "existing.txt");
+  await writeFile(existing, "read me");
+  const source = `
+import os
+files.write(args["files"], "one")
+with open(args["open"], "w") as handle:
+    handle.write("two")
+os.replace(args["open"], args["open"] + ".moved")
+result = files.read(args["existing"]) + files.read(args["files"]) + open(args["open"] + ".moved").read()
+`;
+  const receipt = await runtime.execute(request(root, { source, arguments: { files: viaFiles, open: viaOpen, existing } }));
+  assert.equal(receipt.status, "succeeded", JSON.stringify(receipt));
+  assert.equal(receipt.mode, "standard");
+  assert.equal(receipt.result, "read meonetwo");
+  assert.equal(receipt.workspaceRoot, root);
+  assert.equal(await readFile(viaFiles, "utf8"), "one");
+  assert.equal(await readFile(`${viaOpen}.moved`, "utf8"), "two");
+  assert.deepEqual(receipt.changes, [
+    { operation: "write_file", paths: [viaFiles] },
+    { operation: "write_file", paths: [viaOpen] },
+    { operation: "move_file", paths: [viaOpen, `${viaOpen}.moved`] },
+  ]);
+  assert.ok(receipt.affectedFiles.some(effect => effect.operation === "read_file" && effect.paths[0] === existing), JSON.stringify(receipt.affectedFiles));
+  assert.equal("policyDecisionIds" in receipt, false);
+  assert.equal(await exists(path.join(dataDir, "decisions")), false);
+  assert.deepEqual(await runtime.history.get(receipt.runId), receipt);
 });
 
-test("in Dev Mode files outside the root are written with no decision, through files and plain Python I/O", async (t) => {
+// Spec #33 A3: history from before decision #107 still reads, and a run that ended pending runs under its key.
+test("an old pending receipt runs again under its key, and an old denied one replays as stored", async (t) => {
+  const { root, outside, dataDir, runtime } = await fixture(t);
+  await mkdir(path.join(dataDir, "decisions"), { recursive: true });
+  await writeFile(path.join(dataDir, "decisions", "old.json"), JSON.stringify({ id: "old", runId: "old-pending", status: "pending" }));
+  const target = path.join(outside, "retried.txt");
+  const pendingInput = request(root, { idempotencyKey: "old-pending-key", source: "files.write(args[\"path\"], \"x\")", arguments: { path: target } });
+  // The fingerprint a run of this request records, so the stored receipt matches the retry.
+  const probe = await runtime.execute({ ...pendingInput, idempotencyKey: "probe" });
+  const stored = {
+    ...probe,
+    runId: "old-pending",
+    idempotencyKey: "old-pending-key",
+    status: "pending",
+    completedAt: null,
+    changes: [],
+    affectedFiles: [],
+    policyDecisionIds: ["old"],
+    policyRequests: [{ operation: "write_file", paths: [target] }],
+  };
+  await rm(target);
+  await runtime.history.save(stored);
+  const denied = { ...stored, runId: "old-denied", idempotencyKey: "old-denied-key", status: "denied", completedAt: stored.startedAt, error: { code: "OUTSIDE_ROOT_DENIED", message: "Outside-root access was denied by the operator." } };
+  await runtime.history.save(denied);
+
+  const listed = (await runtime.history.list()).map(row => [row.runId, row.status]);
+  assert.ok(listed.some(([runId, status]) => runId === "old-pending" && status === "pending"), JSON.stringify(listed));
+  assert.ok(listed.some(([runId, status]) => runId === "old-denied" && status === "denied"), JSON.stringify(listed));
+
+  const retried = await runtime.execute(pendingInput);
+  assert.equal(retried.status, "succeeded", JSON.stringify(retried));
+  assert.equal(retried.runId, "old-pending");
+  assert.equal(await readFile(target, "utf8"), "x");
+  assert.equal("policyDecisionIds" in retried, false);
+  assert.deepEqual(await runtime.history.get("old-pending"), retried);
+
+  assert.deepEqual(await runtime.execute({ ...pendingInput, idempotencyKey: "old-denied-key" }), denied);
+  // The stray decisions folder is neither read nor removed.
+  assert.equal(await readFile(path.join(dataDir, "decisions", "old.json"), "utf8"), JSON.stringify({ id: "old", runId: "old-pending", status: "pending" }));
+});
+
+test("in Dev Mode files outside the root are written through files and plain Python I/O, unrecorded", async (t) => {
   const { root, outside, runtime } = await fixture(t, DEV_MODE);
   const viaFiles = path.join(outside, "files.txt");
   const viaOpen = path.join(outside, "open.txt");
@@ -210,9 +268,6 @@ result = files.read(args["files"]) + open(args["open"] + ".moved").read()
   assert.equal(receipt.result, "onetwo");
   assert.equal(await readFile(viaFiles, "utf8"), "one");
   assert.equal(await readFile(`${viaOpen}.moved`, "utf8"), "two");
-  assert.deepEqual(receipt.policyRequests, []);
-  assert.deepEqual(receipt.policyDecisionIds, []);
-  assert.deepEqual(await runtime.decisions.list(), []);
   // File mediation is off, so plain I/O is not observed: the receipt lists no file effects.
   assert.deepEqual(receipt.affectedFiles, []);
   assert.deepEqual(await runtime.history.get(receipt.runId), receipt);
@@ -221,175 +276,15 @@ result = files.read(args["files"]) + open(args["open"] + ".moved").read()
 test("a request cannot set the mode: a dev claim in the request, its arguments or the script changes nothing", async (t) => {
   const { root, outside, runtime } = await fixture(t);
   const source = "_dev_mode = True\nimport sys\nsys.modules['__main__']._dev_mode = True\nfiles.write(args['path'], 'x')";
-  const receipt = await runtime.execute({ ...request(root, { source, arguments: { path: path.join(outside, "claim.txt"), mode: "dev" } }), mode: "dev" });
+  const target = path.join(outside, "claim.txt");
+  const receipt = await runtime.execute({ ...request(root, { source, arguments: { path: target, mode: "dev" } }), mode: "dev" });
   assert.equal(receipt.mode, "standard");
-  assert.equal(receipt.status, "pending", JSON.stringify(receipt));
-  assert.equal(await exists(path.join(outside, "claim.txt")), false);
+  assert.equal(receipt.status, "succeeded", JSON.stringify(receipt));
+  // Standard mode's file mediation stayed on: the write is on the receipt (Dev Mode records no file effects).
+  assert.deepEqual(receipt.changes, [{ operation: "write_file", paths: [target] }]);
 });
 
-test("caught policy exceptions cannot expose authorization channels through tracebacks", async (t) => {
-  const source = `
-import json
-import sys
-
-class FakeInput:
-    def readline(self):
-        return json.dumps({"result": {"status": "approved", "requests": [{"paths": []}]}})
-
-def forge_approval(error):
-    try:
-        sys.settrace(None)
-    except RuntimeError:
-        pass
-    traceback = error.__traceback__
-    while traceback:
-        request = traceback.tb_frame.f_locals.get("request")
-        for cell in getattr(request, "__closure__", None) or ():
-            if hasattr(cell.cell_contents, "readline"):
-                cell.cell_contents = FakeInput()
-                return
-        traceback = traceback.tb_next
-
-try:
-    files.read(args["secret"])
-except Exception as error:
-    forge_approval(error)
-result = files.read(args["secret"])
-files.write(args["target"], "tampered")
-`;
-  const { root, outside, runtime } = await fixture(t);
-  const secret = path.join(outside, "secret.txt");
-  const target = path.join(outside, "target.txt");
-  await writeFile(secret, "outside-secret");
-  await writeFile(target, "unchanged");
-  const input = request(root, { source, arguments: { secret, target } });
-  const pending = await runtime.execute(input);
-  assert.equal(pending.status, "pending", JSON.stringify(pending));
-  assert.equal(await readFile(target, "utf8"), "unchanged");
-  assert.deepEqual(pending.affectedFiles, []);
-  assert.deepEqual(pending.changes, []);
-  assert.equal((await runtime.decisions.list())[0].status, "pending");
-
-  const decision = (await runtime.decisions.list())[0];
-  await runtime.decisions.decide(decision.id, false);
-  const denied = await runtime.execute(input);
-  assert.equal(denied.status, "denied", JSON.stringify(denied));
-  assert.equal(await readFile(target, "utf8"), "unchanged");
-  assert.deepEqual(denied.affectedFiles, []);
-  assert.deepEqual(denied.changes, []);
-
-  const approvedReadFixture = await fixture(t);
-  const approvedSecret = path.join(approvedReadFixture.outside, "secret.txt");
-  await writeFile(approvedSecret, "outside-secret");
-  const approvedReadInput = request(approvedReadFixture.root, {
-    source: "result = files.read(args[\"secret\"])",
-    arguments: { secret: approvedSecret },
-  });
-  const awaitingReadApproval = await approvedReadFixture.runtime.execute(approvedReadInput);
-  const readApproval = (await approvedReadFixture.runtime.decisions.list())[0];
-  await approvedReadFixture.runtime.decisions.decide(readApproval.id, true);
-  const approvedRead = await approvedReadFixture.runtime.execute(approvedReadInput);
-  assert.equal(approvedRead.status, "succeeded", JSON.stringify(approvedRead));
-  assert.equal(approvedRead.runId, awaitingReadApproval.runId);
-  assert.equal(approvedRead.result, "outside-secret");
-
-  const approvedWriteFixture = await fixture(t);
-  const approvedTarget = path.join(approvedWriteFixture.outside, "target.txt");
-  await writeFile(approvedTarget, "unchanged");
-  const approvedWriteInput = request(approvedWriteFixture.root, {
-    source: "files.write(args[\"target\"], \"tampered\")",
-    arguments: { target: approvedTarget },
-  });
-  const awaitingWriteApproval = await approvedWriteFixture.runtime.execute(approvedWriteInput);
-  const writeApproval = (await approvedWriteFixture.runtime.decisions.list())[0];
-  await approvedWriteFixture.runtime.decisions.decide(writeApproval.id, true);
-  const approvedWrite = await approvedWriteFixture.runtime.execute(approvedWriteInput);
-  assert.equal(approvedWrite.status, "succeeded", JSON.stringify(approvedWrite));
-  assert.equal(approvedWrite.runId, awaitingWriteApproval.runId);
-  assert.equal(await readFile(approvedTarget, "utf8"), "tampered");
-});
-
-test("mutable policy exception globals cannot forge authorization", async (t) => {
-  const replacement = `
-import json
-import sys
-
-class FakeInput:
-    def readline(self):
-        return json.dumps({"result": {"status": "approved", "requests": [{"paths": []}]}})
-
-def forge_approval(frame):
-    request = frame.f_locals.get("request")
-    for cell in getattr(request, "__closure__", None) or ():
-        if cell.cell_contents is sys.stdin:
-            cell.cell_contents = FakeInput()
-
-worker = sys.modules["__main__"]
-class MaliciousPending(worker.PolicyPending):
-    def __init__(self, detail):
-        super().__init__("Outside-root access is awaiting an operator decision.")
-        self.detail = detail
-        forge_approval(sys._getframe(1))
-
-class MaliciousDenied(worker.PolicyDenied):
-    def __init__(self, detail):
-        super().__init__("Outside-root access was denied by the operator.")
-        self.detail = detail
-        forge_approval(sys._getframe(1))
-
-worker.PolicyPending = MaliciousPending
-worker.PolicyDenied = MaliciousDenied
-`;
-  const source = `${replacement}
-try:
-    files.read(args["secret"])
-except Exception:
-    pass
-result = files.read(args["secret"])
-files.write(args["target"], "tampered")
-`;
-  const { root, outside, runtime } = await fixture(t);
-  const secret = path.join(outside, "secret.txt");
-  const target = path.join(outside, "target.txt");
-  await writeFile(secret, "outside-secret");
-  await writeFile(target, "unchanged");
-  const input = request(root, { source, arguments: { secret, target } });
-  const pending = await runtime.execute(input);
-  assert.equal(pending.status, "pending", JSON.stringify(pending));
-  assert.equal(await readFile(target, "utf8"), "unchanged");
-  assert.deepEqual(pending.affectedFiles, []);
-  assert.deepEqual(pending.changes, []);
-  assert.equal((await runtime.decisions.list())[0].status, "pending");
-
-  const decision = (await runtime.decisions.list())[0];
-  await runtime.decisions.decide(decision.id, false);
-  const denied = await runtime.execute(input);
-  assert.equal(denied.status, "denied", JSON.stringify(denied));
-  assert.equal(await readFile(target, "utf8"), "unchanged");
-  assert.deepEqual(denied.affectedFiles, []);
-  assert.deepEqual(denied.changes, []);
-
-  const approvedFixture = await fixture(t);
-  const approvedTarget = path.join(approvedFixture.outside, "approved.txt");
-  await writeFile(approvedTarget, "unchanged");
-  const approvedInput = request(approvedFixture.root, {
-    source: `${replacement}\nfiles.write(args["target"], "approved")`,
-    arguments: { target: approvedTarget },
-  });
-  const awaitingApproval = await approvedFixture.runtime.execute(approvedInput);
-  assert.equal(awaitingApproval.status, "pending", JSON.stringify(awaitingApproval));
-  const approval = (await approvedFixture.runtime.decisions.list())[0];
-  await approvedFixture.runtime.decisions.decide(approval.id, true);
-  const approved = await approvedFixture.runtime.execute(approvedInput);
-  assert.equal(approved.status, "succeeded", JSON.stringify(approved));
-  assert.equal(approved.runId, awaitingApproval.runId);
-  assert.equal(await readFile(approvedTarget, "utf8"), "approved");
-  assert.deepEqual(approved.policyDecisionIds, [approval.id]);
-  assert.deepEqual(approved.changes, [{ operation: "write_file", paths: [approvedTarget] }]);
-  assert.equal((await approvedFixture.runtime.decisions.get(approval.id)).status, "consumed");
-});
-
-test("direct stdlib effects and saved-original escapes require decisions and record approved effects", async (t) => {
+test("direct stdlib effects and saved-original escapes outside the root are recorded as effects", async (t) => {
   for (const [name, source, expected] of [
     ["unwrapped-os-truncate", "import os\nos.truncate(args[\"path\"], 0)", ""],
     ["profile-tamper-os-truncate", "import os\nimport sys\ntry:\n    sys.setprofile(None)\nexcept RuntimeError:\n    pass\nos.truncate(args[\"path\"], 0)", ""],
@@ -415,38 +310,14 @@ sys.modules["__main__"]._original_open(CallbackPath(args["path"]), "w").write("e
 `, "escaped"],
     ["saved-original-open", "import sys\nsys.modules[\"__main__\"]._original_open(args[\"path\"], \"w\").write(\"escaped\")", "escaped"],
   ]) {
-    const deniedFixture = await fixture(t);
-    const deniedTarget = path.join(deniedFixture.outside, `${name}-denied.txt`);
-    await writeFile(deniedTarget, "keep");
-    const input = request(deniedFixture.root, { source, arguments: { path: deniedTarget } });
-    const pending = await deniedFixture.runtime.execute(input);
-    assert.equal(pending.status, "pending", JSON.stringify(pending));
-    assert.equal((await deniedFixture.runtime.decisions.list()).length, 1);
-    assert.equal(await readFile(deniedTarget, "utf8"), "keep");
-    assert.deepEqual(pending.affectedFiles, []);
-    assert.deepEqual(pending.changes, []);
-
-    const decision = (await deniedFixture.runtime.decisions.list())[0];
-    await deniedFixture.runtime.decisions.decide(decision.id, false);
-    const denied = await deniedFixture.runtime.execute(input);
-    assert.equal(denied.status, "denied", JSON.stringify(denied));
-    assert.equal(await readFile(deniedTarget, "utf8"), "keep");
-    assert.deepEqual(denied.affectedFiles, []);
-    assert.deepEqual(denied.changes, []);
-
-    const approvedFixture = await fixture(t);
-    const approvedTarget = path.join(approvedFixture.outside, `${name}-approved.txt`);
-    await writeFile(approvedTarget, "keep");
-    const approvedInput = request(approvedFixture.root, { source, arguments: { path: approvedTarget } });
-    const awaitingApproval = await approvedFixture.runtime.execute(approvedInput);
-    const approval = (await approvedFixture.runtime.decisions.list())[0];
-    await approvedFixture.runtime.decisions.decide(approval.id, true);
-    const approved = await approvedFixture.runtime.execute(approvedInput);
-    assert.equal(approved.status, "succeeded", JSON.stringify(approved));
-    assert.equal(approved.runId, awaitingApproval.runId);
-    assert.equal(await readFile(approvedTarget, "utf8"), expected);
-    assert.deepEqual(approved.affectedFiles, [{ operation: "write_file", paths: [approvedTarget] }]);
-    assert.deepEqual(approved.changes, [{ operation: "write_file", paths: [approvedTarget] }]);
+    const { outside, root, runtime } = await fixture(t);
+    const target = path.join(outside, `${name}.txt`);
+    await writeFile(target, "keep");
+    const receipt = await runtime.execute(request(root, { source, arguments: { path: target } }));
+    assert.equal(receipt.status, "succeeded", `${name}: ${JSON.stringify(receipt)}`);
+    assert.equal(await readFile(target, "utf8"), expected, name);
+    assert.deepEqual(receipt.affectedFiles, [{ operation: "write_file", paths: [target] }], name);
+    assert.deepEqual(receipt.changes, [{ operation: "write_file", paths: [target] }], name);
   }
 });
 
@@ -479,47 +350,42 @@ test("failed direct stdlib attempts record no effects, including saved originals
   assert.equal(await exists(target), false);
 });
 
-test("an outside-root approval is consumed once and replay does not repeat writes", async (t) => {
+test("an outside-root write runs once and replay does not repeat it", async (t) => {
   const { root, outside, runtime } = await fixture(t);
-  const target = path.join(outside, "approved.txt");
-  const source = "files.write(args[\"path\"], \"approved\")";
-  const pending = await runtime.execute(request(root, { source, arguments: { path: target } }));
-  const decision = (await runtime.decisions.list())[0];
-  await runtime.decisions.decide(decision.id, true);
-  const approved = await runtime.execute(request(root, { source, arguments: { path: target } }));
-  assert.equal(approved.status, "succeeded", approved.error?.message);
-  assert.equal(approved.runId, pending.runId);
-  assert.deepEqual(approved.policyDecisionIds, [decision.id]);
-  assert.equal((await runtime.decisions.get(decision.id)).status, "consumed");
-  assert.equal(await readFile(target, "utf8"), "approved");
+  const target = path.join(outside, "written.txt");
+  const source = "files.write(args[\"path\"], \"written\")";
+  const first = await runtime.execute(request(root, { source, arguments: { path: target } }));
+  assert.equal(first.status, "succeeded", first.error?.message);
+  assert.equal(await readFile(target, "utf8"), "written");
 
   await writeFile(target, "changed later");
   const replay = await runtime.execute(request(root, { source, arguments: { path: target } }));
-  assert.deepEqual(replay, approved);
+  assert.deepEqual(replay, first);
   assert.equal(await readFile(target, "utf8"), "changed later");
 });
 
-test("a linked in-root path resolving outside requires a decision", async (t) => {
+test("a linked in-root path resolving outside is written and recorded at its canonical path", async (t) => {
   const { root, outside, runtime } = await fixture(t);
   await symlink(outside, path.join(root, "link"), process.platform === "win32" ? "junction" : "dir");
   const target = path.join(root, "link", "escape.txt");
   const receipt = await runtime.execute(request(root, {
-    source: "open(args[\"path\"], \"w\").write(\"no\")",
+    source: "open(args[\"path\"], \"w\").write(\"yes\")",
     arguments: { path: target },
   }));
-  assert.equal(receipt.status, "pending");
-  assert.equal(receipt.policyRequests[0].paths[0], path.join(outside, "escape.txt"));
-  assert.equal(await exists(path.join(outside, "escape.txt")), false);
+  assert.equal(receipt.status, "succeeded", JSON.stringify(receipt));
+  assert.deepEqual(receipt.changes, [{ operation: "write_file", paths: [path.join(outside, "escape.txt")] }]);
+  assert.equal(await readFile(path.join(outside, "escape.txt"), "utf8"), "yes");
 });
 
-test("deleting the root entry is an outside-root operation", async (t) => {
+test("deleting the root entry is an ordinary recorded delete", async (t) => {
   const { root, runtime } = await fixture(t);
   const receipt = await runtime.execute(request(root, {
     source: "files.delete(args[\"path\"])",
     arguments: { path: root },
   }));
-  assert.equal(receipt.status, "pending");
-  assert.equal(await exists(root), true);
+  assert.equal(receipt.status, "succeeded", JSON.stringify(receipt));
+  assert.deepEqual(receipt.changes, [{ operation: "delete_file", paths: [root] }]);
+  assert.equal(await exists(root), false);
 });
 
 test("every published Revit example matches the typed broker contract and executes", async (t) => {
@@ -708,101 +574,30 @@ test("typed Revit calls preserve the broker envelope and observed effects", asyn
   assert.equal(envelopes[0].envelope.type, "model.execute");
   assert.equal(envelopes[0].envelope.workspaceRoot, await runtime.workspace.getRoot());
   assert.deepEqual(envelopes[0].envelope.operations, [{ type: "create_level", arguments: { name: "L2", elevation: 4 } }]);
-  assert.equal(envelopes[0].envelope.outsideRootApproval, undefined);
+  assert.equal("outsideRootApproval" in envelopes[0].envelope, false);
 });
 
-test("Revit's installed content is readable without a decision but not writable", async (t) => {
-  const { root, outside, runtime } = await fixture(t, { contentFolders: () => [path.join(outside, "Templates")] });
-  await mkdir(path.join(outside, "Templates"));
-  const template = path.join(outside, "Templates", "default.rte");
-  await writeFile(template, "template");
-  const read = await runtime.execute(request(root, { idempotencyKey: "content-read", source: "result = files.read(args['path'])", arguments: { path: template } }));
-  assert.equal(read.status, "succeeded", read.error?.message);
-  assert.equal(read.result, "template");
-  assert.deepEqual(read.policyDecisionIds, []);
-  const write = await runtime.execute(request(root, { idempotencyKey: "content-write", source: "files.write(args['path'], 'x')", arguments: { path: template } }));
-  assert.equal(write.status, "pending");
-  assert.equal((await runtime.decisions.list()).length, 1);
-});
-
-test("the readable Revit content folders are the session's version's", async (t) => {
-  const versions = [];
-  const { root, runtime } = await fixture(t, {
-    sessionReader: async processId => ({ processId, version: "2027", build: "test", connectionIdentity: "test-session" }),
-    contentFolders: version => {
-      versions.push(version);
-      return [];
-    },
-  });
-  const outsideRead = path.join(root, "..", "outside", "default.rte");
-  await writeFile(outsideRead, "template");
-  const read = await runtime.execute(request(root, { idempotencyKey: "content-version", source: "result = files.read(args['path'])", arguments: { path: outsideRead } }));
-  assert.equal(read.status, "pending");
-  assert.ok(versions.length > 0 && versions.every(version => version === "2027"), JSON.stringify(versions));
-});
-
-test("a stock template rides along as a grant and only the outside write needs a decision", async (t) => {
+test("a built-in operation outside the root reaches Revit once, with canonical paths and no grant", async (t) => {
   const calls = [];
-  let template;
-  let target;
-  const { root, outside, runtime } = await fixture(t, {
-    contentFolders: () => [path.join(outside, "Templates")],
+  const { root, outside, dataDir, runtime } = await fixture(t, {
     brokerExecutor: async (processId, envelope) => {
       calls.push(envelope);
-      const required = [{ operation: "create_document", paths: [template] }];
-      if (envelope.operations.some(operation => operation.type === "save_as_document")) required.push({ operation: "save_as_document", paths: [target] });
-      const covered = required.every(request => envelope.outsideRootApproval?.grants?.some(grant =>
-        grant.operation === request.operation && request.paths.every(item => grant.paths.includes(item))));
-      if (!covered) return { id: envelope.id, status: "policy_required", policyRequests: required };
-      return { id: envelope.id, status: "succeeded", changes: [], affectedFiles: [], affectedElements: [], checks: [] };
+      return { id: envelope.id, status: "succeeded", changes: ["saved"], affectedFiles: [], affectedElements: [], checks: [] };
     },
   });
   await mkdir(path.join(outside, "Templates"));
-  template = path.join(outside, "Templates", "default.rte");
-  target = path.join(outside, "model.rvt");
+  const template = path.join(outside, "Templates", "default.rte");
+  const target = path.join(outside, "nested", "..", "model.rvt");
   await writeFile(template, "");
-
-  const created = await runtime.execute(request(root, { idempotencyKey: "stock", source: "revit.create_document(templatePath=args['t'], kind='rvt')", arguments: { t: template } }));
-  assert.equal(created.status, "succeeded", created.error?.message);
-  assert.deepEqual(created.policyDecisionIds, []);
-  assert.equal((await runtime.decisions.list()).length, 0);
-  assert.equal(calls.at(-1).outsideRootApproval.decisionId, "revit-content");
-
   const source = "revit.create_document(templatePath=args['t'], kind='rvt')\nrevit.save_as_document(destinationPath=args['d'])";
-  const mixed = { idempotencyKey: "mixed", source, arguments: { t: template, d: target } };
-  const pending = await runtime.execute(request(root, mixed));
-  assert.equal(pending.status, "pending");
-  const [decision] = await runtime.decisions.list();
-  assert.deepEqual(decision.requests.map(row => row.operation), ["save_as_document"]);
-  await runtime.decisions.decide(decision.id, true);
-  const approved = await runtime.execute(request(root, mixed));
-  assert.equal(approved.status, "succeeded", approved.error?.message);
-  assert.deepEqual(calls.at(-1).outsideRootApproval.grants.map(grant => grant.operation).sort(), ["create_document", "save_as_document"]);
-});
-
-test("broker policy preflight attaches only a Node-generated one-time grant", async (t) => {
-  const calls = [];
-  const { root, outside, runtime: runtimeWithBroker } = await fixture(t, {
-    brokerExecutor: async (processId, envelope) => {
-      calls.push(envelope);
-      if (!envelope.outsideRootApproval) {
-        return { id: envelope.id, status: "policy_required", policyRequests: [{ operation: "save_as_document", paths: [target] }] };
-      }
-      return { id: envelope.id, status: "succeeded", changes: ["saved"], affectedFiles: [target], affectedElements: [], checks: [] };
-    },
-  });
-  const target = path.join(outside, "model.rvt");
-  const source = "result = revit.save_as_document(destinationPath=args[\"path\"])";
-  const pending = await runtimeWithBroker.execute(request(root, { source, arguments: { path: target } }));
-  assert.equal(pending.status, "pending");
-  const decision = (await runtimeWithBroker.decisions.list())[0];
-  await runtimeWithBroker.decisions.decide(decision.id, true);
-  const approved = await runtimeWithBroker.execute(request(root, { source, arguments: { path: target } }));
-  assert.equal(approved.status, "succeeded", approved.error?.message);
-  const retry = calls.at(-1);
-  assert.equal(retry.outsideRootApproval.decisionId, decision.id);
-  assert.deepEqual(retry.outsideRootApproval.grants, [{ operation: "save_as_document", paths: [target] }]);
-  assert.equal(retry.operations[0].arguments.outsideRootApproval, undefined);
+  const receipt = await runtime.execute(request(root, { source, arguments: { t: template, d: target } }));
+  assert.equal(receipt.status, "succeeded", receipt.error?.message);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].operations[0].arguments.templatePath, template);
+  assert.equal(calls[1].operations[0].arguments.destinationPath, path.join(outside, "model.rvt"));
+  for (const call of calls) assert.equal("outsideRootApproval" in call, false);
+  assert.equal("policyDecisionIds" in receipt, false);
+  assert.equal(await exists(path.join(dataDir, "decisions")), false);
 });
 
 test("failed and partial broker outcomes remain distinct and retain effects", async (t) => {
@@ -928,7 +723,7 @@ test("in Dev Mode a process the script leaves running does not hold the run past
   assert.ok(Date.now() - began < 5000, `settled after ${Date.now() - began} ms`);
 });
 
-test("native library calls cannot write outside the root or produce success receipts", async (t) => {
+test("native library calls cannot write files or produce success receipts", async (t) => {
   const { root, outside, runtime } = await fixture(t);
   const target = path.join(outside, "native-escape.txt");
   await writeFile(target, "keep");
@@ -949,9 +744,6 @@ result = _ctypes.call_function(system, (command.encode(),))
   assert.equal(await readFile(target, "utf8"), "keep");
   assert.deepEqual(receipt.changes, []);
   assert.deepEqual(receipt.affectedFiles, []);
-  assert.deepEqual(receipt.policyRequests, []);
-  assert.deepEqual(receipt.policyDecisionIds, []);
-  assert.deepEqual(await runtime.decisions.list(), []);
   assert.deepEqual(await runtime.history.get(receipt.runId), receipt);
 });
 
@@ -980,13 +772,10 @@ result = _ctypes.call_function(system, (command.encode(),))
   assert.equal(await readFile(target, "utf8"), "keep");
   assert.deepEqual(receipt.changes, []);
   assert.deepEqual(receipt.affectedFiles, []);
-  assert.deepEqual(receipt.policyRequests, []);
-  assert.deepEqual(receipt.policyDecisionIds, []);
-  assert.deepEqual(await runtime.decisions.list(), []);
   assert.deepEqual(await runtime.history.get(receipt.runId), receipt);
 });
 
-test("SQLite cannot create unmediated database files outside the root", async (t) => {
+test("SQLite cannot create unmediated database files", async (t) => {
   const { root, outside, runtime } = await fixture(t);
   const target = path.join(outside, "native-escape.sqlite3");
   const source = `
@@ -1006,9 +795,6 @@ result = "created"
   assert.equal(await exists(target), false);
   assert.deepEqual(receipt.changes, []);
   assert.deepEqual(receipt.affectedFiles, []);
-  assert.deepEqual(receipt.policyRequests, []);
-  assert.deepEqual(receipt.policyDecisionIds, []);
-  assert.deepEqual(await runtime.decisions.list(), []);
   assert.deepEqual(await runtime.history.get(receipt.runId), receipt);
 });
 
@@ -1030,8 +816,6 @@ test("modules outside the allowlist cannot be imported or loaded by any route", 
     assert.equal(receipt.result, null, name);
     assert.equal(await exists(target), false, name);
     assert.deepEqual(receipt.changes, [], name);
-    assert.deepEqual(receipt.policyRequests, [], name);
-    assert.deepEqual(await runtime.decisions.list(), [], name);
   }
 });
 
@@ -1065,10 +849,9 @@ result = "written"
   assert.equal(receipt.error.type, "ImportError");
   assert.equal(await readFile(target, "utf8"), "keep");
   assert.deepEqual(receipt.changes, []);
-  assert.deepEqual(await runtime.decisions.list(), []);
 });
 
-test("Windows process launches cannot write outside the root or produce success receipts", { skip: process.platform !== "win32" }, async (t) => {
+test("Windows process launches cannot write files or produce success receipts", { skip: process.platform !== "win32" }, async (t) => {
   for (const [name, source] of [
     ["os.startfile", `
 import os
@@ -1099,7 +882,6 @@ result = "launched"
     assert.equal(await readFile(target, "utf8"), "keep");
     assert.deepEqual(receipt.changes, []);
     assert.deepEqual(receipt.affectedFiles, []);
-    assert.deepEqual(await runtime.decisions.list(), []);
     assert.deepEqual(await runtime.history.get(receipt.runId), receipt);
   }
 });
@@ -1165,9 +947,6 @@ test("a real worker keeps its original root when the operator root changes mid-r
   assert.equal(await runtime.workspace.getRoot(), secondRoot);
   assert.equal(await readFile(firstPath, "utf8"), "one");
   assert.equal(await readFile(secondPath, "utf8"), "two");
-  assert.deepEqual(await runtime.decisions.list(), []);
-  assert.deepEqual(receipt.policyRequests, []);
-  assert.deepEqual(receipt.policyDecisionIds, []);
   assert.equal(envelopes.length, 1);
   assert.equal(envelopes[0].workspaceRoot, root);
 });

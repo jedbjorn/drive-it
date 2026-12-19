@@ -14,57 +14,6 @@ public sealed record AgentResult(string Client, string Status, string Message)
     public override string ToString() => Message;
 }
 
-/// <summary>One operation of an outside-root request and the canonical paths it resolved to.</summary>
-public sealed record RequestedOperation(string Operation, IReadOnlyList<string> Paths);
-
-/// <summary>
-/// A pending outside-root decision from <c>decisions list</c>. <see cref="DisplayName"/> is the
-/// model-written line for the run (decision 21); older rows have none and are named by their run.
-/// </summary>
-public sealed class PendingRequest
-{
-    public required string Id { get; init; }
-
-    public string? RunId { get; init; }
-
-    public string? DisplayName { get; init; }
-
-    public IReadOnlyList<RequestedOperation> Operations { get; init; } = [];
-
-    /// <summary>The list row: "displayName — operation path", with "(+N more)" when the request names more paths.</summary>
-    public string Label => OperatorText.PendingLabel(this);
-
-    /// <summary>The details pane: the name, request and run ids, then each operation and its resolved paths.</summary>
-    public string Details => OperatorText.PendingDetails(this);
-
-    public override string ToString() => Label;
-
-    /// <summary>Reads one row; null when it has no id (it could not be decided).</summary>
-    public static PendingRequest? FromJson(JsonElement row)
-    {
-        if (Json.String(row, "id") is not { Length: > 0 } id) return null;
-        var operations = new List<RequestedOperation>();
-        if (row.TryGetProperty("requests", out var requests) && requests.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var request in requests.EnumerateArray())
-            {
-                var paths = new List<string>();
-                if (request.ValueKind == JsonValueKind.Object
-                    && request.TryGetProperty("paths", out var list) && list.ValueKind == JsonValueKind.Array)
-                    paths.AddRange(list.EnumerateArray().Where(p => p.ValueKind == JsonValueKind.String).Select(p => p.GetString()!));
-                operations.Add(new RequestedOperation(Json.String(request, "operation") ?? "", paths));
-            }
-        }
-        return new PendingRequest
-        {
-            Id = id,
-            RunId = Json.String(row, "runId"),
-            DisplayName = OperatorText.CleanName(Json.String(row, "displayName")),
-            Operations = operations,
-        };
-    }
-}
-
 /// <summary>A retained run receipt from <c>history list</c>, kept whole for the details pane.</summary>
 public sealed class RunRecord
 {
@@ -161,7 +110,6 @@ public sealed class RunRecord
 public static class OperatorText
 {
     public const string HistorySeparator = " · ";
-    public const string PendingSeparator = " — ";
     public const string TimeFormat = "yyyy-MM-dd HH:mm";
 
     private static readonly JsonSerializerOptions Indented = new()
@@ -234,33 +182,6 @@ public static class OperatorText
         receipt.ValueKind == JsonValueKind.Object && receipt.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object
             ? Json.String(error, "code")
             : null;
-
-    public static string PendingLabel(PendingRequest request)
-    {
-        var name = request.DisplayName ?? request.RunId ?? request.Id;
-        var first = request.Operations.FirstOrDefault(o => o.Paths.Count > 0) ?? request.Operations.FirstOrDefault();
-        if (first is null) return name;
-        var target = first.Paths.Count > 0 ? $"{first.Operation} {first.Paths[0]}".Trim() : first.Operation;
-        var more = request.Operations.Sum(o => Math.Max(o.Paths.Count, 1)) - 1;
-        return name + PendingSeparator + target + (more > 0 ? $" (+{more} more)" : "");
-    }
-
-    /// <summary>The operation and resolved path lines of the PowerShell window, under the name and ids.</summary>
-    public static string PendingDetails(PendingRequest request)
-    {
-        var text = new StringBuilder();
-        if (request.DisplayName is { } name) text.AppendLine(name).AppendLine();
-        text.AppendLine($"Request: {request.Id}");
-        if (!string.IsNullOrEmpty(request.RunId)) text.AppendLine($"Run: {request.RunId}");
-        text.AppendLine();
-        foreach (var operation in request.Operations)
-        {
-            text.AppendLine($"Operation: {operation.Operation}");
-            foreach (var path in operation.Paths) text.AppendLine($"Resolved path: {path}");
-            text.AppendLine();
-        }
-        return text.ToString().TrimEnd();
-    }
 
     public static string PrettyJson(JsonElement element) => JsonSerializer.Serialize(element, Indented);
 

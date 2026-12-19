@@ -323,6 +323,8 @@ try {
         Start-Sleep -Milliseconds 250
     }
 
+    # Decision #107: an outside-root batch runs at once, with no policy_required and no grant; the broker still
+    # resolves links and junctions, and the receipt names the canonical file.
     $outsideRequest = @{
         document = $null
         operations = @(
@@ -330,56 +332,28 @@ try {
             @{ type = "save_as_document"; arguments = @{ destinationPath = $outsideRvt; overwrite = $true } }
         )
     }
-    $policy = Invoke-Broker $outsideRequest
-    Assert-Status $policy "policy_required"
-    Assert-True ($policy.changes.Count -eq 0) "policy_required reported changes."
-    Assert-True (-not (Test-Path $canonicalOutsideRvt)) "policy_required created the outside-root file."
-    $savePolicy = $policy.policyRequests | Where-Object { $_.operation -eq "save_as_document" } | Select-Object -First 1
-    Assert-True ($null -ne $savePolicy) "save_as_document was not included in policyRequests."
-    Assert-True ($savePolicy.paths[0] -eq $canonicalOutsideRvt) "The junction destination was not resolved outside the root."
-
-    $outsideRequest.outsideRootApproval = @{
-        decisionId = "integration-$runId"
-        grants = @(@{ operation = "save_as_document"; paths = @($canonicalOutsideRvt) })
-    }
     $outsideSaved = Invoke-Broker $outsideRequest
     Assert-Status $outsideSaved "succeeded"
-    Assert-True (Test-Path $canonicalOutsideRvt -PathType Leaf) "The approved outside-root save did not create the resolved file."
+    Assert-True ($null -eq (Get-Field $outsideSaved "policyRequests")) "The broker still reported policyRequests."
+    Assert-True (Test-Path $canonicalOutsideRvt -PathType Leaf) "The outside-root save did not create the resolved file."
+    Assert-True ($outsideSaved.affectedFiles -contains $canonicalOutsideRvt) "The junction destination was not resolved outside the root."
     $outsideId = $outsideSaved.document.uniqueId
-    $outsideDelete = @{
+    $outsideDeleted = Invoke-Broker @{
         document = Document-Target $outsideId
         operations = @(@{ type = "delete_document"; arguments = @{} })
-        outsideRootApproval = @{
-            decisionId = "integration-delete-$runId"
-            grants = @(@{ operation = "delete_document"; paths = @($canonicalOutsideRvt) })
-        }
     }
-    $outsideDeleted = Invoke-Broker $outsideDelete
     Assert-Status $outsideDeleted "succeeded"
-    Assert-True (-not (Test-Path $canonicalOutsideRvt)) "The approved outside-root delete did not remove the file."
+    Assert-True (-not (Test-Path $canonicalOutsideRvt)) "The outside-root delete did not remove the file."
 
-    $danglingRequest = @{
+    $danglingSaved = Invoke-Broker @{
         document = $null
         operations = @(
             @{ type = "create_document"; arguments = @{ kind = "rvt"; templatePath = $projectTemplate } },
             @{ type = "save_as_document"; arguments = @{ destinationPath = $danglingLink; overwrite = $true } }
         )
     }
-    $danglingPolicy = Invoke-Broker $danglingRequest
-    Assert-Status $danglingPolicy "policy_required"
-    Assert-True ($danglingPolicy.changes.Count -eq 0) "The dangling-link policy denial reported changes."
-    Assert-True (-not (Test-Path $canonicalDanglingOutsideRvt)) "The dangling-link policy denial created the outside-root file."
-    $danglingSavePolicy = $danglingPolicy.policyRequests | Where-Object { $_.operation -eq "save_as_document" } | Select-Object -First 1
-    Assert-True ($null -ne $danglingSavePolicy) "The dangling-link save was not included in policyRequests."
-    Assert-True ($danglingSavePolicy.paths[0] -eq $canonicalDanglingOutsideRvt) "The dangling-link destination was not resolved outside the root."
-
-    $danglingRequest.outsideRootApproval = @{
-        decisionId = "integration-dangling-$runId"
-        grants = @(@{ operation = "save_as_document"; paths = @($canonicalDanglingOutsideRvt) })
-    }
-    $danglingSaved = Invoke-Broker $danglingRequest
     Assert-Status $danglingSaved "succeeded"
-    Assert-True (Test-Path $canonicalDanglingOutsideRvt -PathType Leaf) "The approved dangling-link save did not create the resolved file."
+    Assert-True (Test-Path $canonicalDanglingOutsideRvt -PathType Leaf) "The dangling-link save did not create the resolved file."
     Assert-True ($danglingSaved.affectedFiles -contains $canonicalDanglingOutsideRvt) "The dangling-link receipt omitted the resolved affected path."
     Assert-True ($danglingSaved.document.path -eq $canonicalDanglingOutsideRvt) "The dangling-link document receipt did not retain the resolved path."
     $danglingClosed = Invoke-Broker @{
@@ -581,9 +555,8 @@ try {
         markedViews = @($markedViews)
         modelRejections = @($modelRejections)
         checks = @(
-            "policy_required_preflight_and_junction_resolution",
-            "approved_outside_root_save_and_delete",
-            "dangling_file_symlink_denial_and_exact_grant",
+            "outside_root_save_and_delete_without_approval_and_junction_resolution",
+            "dangling_file_symlink_resolution",
             "rvt_create_read_identity_save_as",
             "model_rejection_commit_and_rollback",
             "rvt_save_close_reopen_observed_effects",

@@ -21,13 +21,6 @@ function contentRoot(version, programData) {
   return path.join(programData || process.env.ProgramData || String.raw`C:\ProgramData`, "Autodesk", `RVT ${version}`);
 }
 
-// Folders Revit installs its own content into; Drive It reads these without a decision.
-export function revitContentFolders(version, programData) {
-  if (!version) return [];
-  const root = contentRoot(version, programData);
-  return ["Templates", "Family Templates", "Libraries"].map(name => path.join(root, name));
-}
-
 export async function revitContent(version, programData) {
   const projectTemplates = [];
   if (!version) return { projectTemplates, familyTemplateFolders: [], libraryFolders: [] };

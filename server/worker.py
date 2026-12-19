@@ -72,10 +72,6 @@ IMPORT_DISABLED = "Package installation, process and thread execution, and nativ
 SCRIPT_FILENAME = "<drive-it-script>"
 
 
-PolicyPending = RuntimeError
-PolicyDenied = PermissionError
-
-
 class DryRunRefused(RuntimeError):
     """An operation with a lasting effect that a dry run cannot skip or roll back (spec #13)."""
 
@@ -117,17 +113,7 @@ _member_kinds = {}
 
 def _bridge(call):
     response = _request("bridge.call", call)
-    status = response.get("status")
-    # An absolute path outside the workspace root waits for the operator, as a built-in operation does.
-    if status == "pending":
-        error = PolicyPending("Outside-root access is awaiting an operator decision.")
-        error.detail = response
-        raise error
-    if status == "denied":
-        error = PolicyDenied("Outside-root access was denied by the operator.")
-        error.detail = response
-        raise error
-    if status != "succeeded":
+    if response.get("status") != "succeeded":
         raise RevitError(response)
     return response.get("value")
 
@@ -432,7 +418,7 @@ def _request(method, params):
     return response["result"]
 
 
-def _create_file_policy(protocol_in, protocol_out, policy_pending, policy_denied, enforce=True, dry_run=False, unrehearsed=False):
+def _create_file_policy(protocol_in, protocol_out, enforce=True, dry_run=False, unrehearsed=False):
     original_open = builtins.open
     original_import = builtins.__import__
     original_os_open = os.open
@@ -493,24 +479,15 @@ def _create_file_policy(protocol_in, protocol_out, policy_pending, policy_denied
             return abspath(bytes_value(path))
         raise TypeError("File paths must resolve to text or bytes.")
 
+    # Every path is allowed (decision #107); Node canonicalizes it so the receipt records the file the script reached.
     def authorize(operation, paths):
         absolute = [absolute_path(item) for item in paths]
-        result = request("workspace.authorize", {"operation": operation, "paths": absolute})
-        status = result["status"]
-        if status == "pending":
-            error = policy_pending("Outside-root access is awaiting an operator decision.")
-            error.detail = result
-            raise error
-        if status == "denied":
-            error = policy_denied("Outside-root access was denied by the operator.")
-            error.detail = result
-            raise error
-        return result
+        return request("workspace.authorize", {"operation": operation, "paths": absolute})
 
     def record(operation, paths):
         return request("effect.record", {"operation": operation, "paths": paths})
 
-    # A dry run's workspace writes (spec #13 D4): reported to Node and skipped, with no outside-root decision.
+    # A dry run's file writes (spec #13 D4): reported to Node and skipped.
     def skip(operation, paths):
         absolute = [fsdecode(abspath(fspath(item))) for item in paths]
         request("file.skip", {"operation": operation, "paths": absolute})
@@ -835,13 +812,11 @@ class Revit:
         "find_elements", "get_parameters", "list_types", "list_views", "get_selection", "get_family_parameters",
     }
 
-    def __init__(self, process_id, document, policy_pending, policy_denied, targets=()):
+    def __init__(self, process_id, document, targets=()):
         self.process_id = process_id
         self._current = document
         # Spec #28: the call's targets in order, each {uniqueId, title, path, kind}; the first is the current document.
         self.targets = [dict(target) for target in targets]
-        self._policy_pending = policy_pending
-        self._policy_denied = policy_denied
 
     def execute(self, operations, document=None):
         normalized = []
@@ -857,16 +832,7 @@ class Revit:
             "document": document if document is not None else self._current,
             "operations": normalized,
         })
-        status = response.get("status")
-        if status == "pending":
-            error = self._policy_pending("Outside-root access is awaiting an operator decision.")
-            error.detail = response
-            raise error
-        if status == "denied":
-            error = self._policy_denied("Outside-root access was denied by the operator.")
-            error.detail = response
-            raise error
-        if status != "succeeded":
+        if response.get("status") != "succeeded":
             raise RevitError(response)
         if normalized and normalized[-1]["type"] in ("close_document", "delete_document"):
             # The closed document's handle is stale; later calls must open or create another.
@@ -1014,8 +980,6 @@ def main():
     _dev_mode = run.get("mode") == "dev"
     _dry_run = run.get("dryRun") is True
     _unrehearsed = isinstance(run.get("requireDryRun"), dict) and run["requireDryRun"].get("rehearsed") is False
-    policy_pending = RuntimeError
-    policy_denied = PermissionError
     if _dev_mode:
         _detach_protocol()
     else:
@@ -1026,7 +990,7 @@ def main():
             except ImportError:
                 pass
         sys.meta_path.insert(0, RuntimeRestriction())
-    policy = _create_file_policy(_protocol_in, _protocol_out, policy_pending, policy_denied, enforce=not _dev_mode, dry_run=_dry_run, unrehearsed=_unrehearsed)
+    policy = _create_file_policy(_protocol_in, _protocol_out, enforce=not _dev_mode, dry_run=_dry_run, unrehearsed=_unrehearsed)
     if not _dev_mode:
         _restrict(policy)
 
@@ -1040,7 +1004,7 @@ def main():
             "__name__": "__main__",
             "args": run.get("arguments") or {},
             "files": Files(policy),
-            "revit": Revit(run["processId"], run.get("document"), policy_pending, policy_denied, run.get("targets") or ()),
+            "revit": Revit(run["processId"], run.get("document"), run.get("targets") or ()),
             "checks": Checks(),
             "units": Units(),
             "DB": _Path("Autodesk.Revit.DB"),
@@ -1049,25 +1013,9 @@ def main():
         }
         exec(compile(run["source"], "<drive-it-script>", "exec"), scope)
         receipt["result"] = _serializable(scope.get("result"))
-    # Before policy_pending: a DryRunRefused is a RuntimeError too.
     except (DryRunRefused, DryRunRequired) as error:
         receipt["status"] = "failed"
         receipt["error"] = {"code": error.code, "message": str(error)}
-    except policy_pending as error:
-        if hasattr(error, "detail"):
-            receipt["status"] = "pending"
-            receipt["policy"] = error.detail
-        else:
-            receipt["status"] = "failed"
-            receipt["error"] = {"code": "SCRIPT_FAILED", "message": str(error), "type": type(error).__name__}
-    except policy_denied as error:
-        if hasattr(error, "detail"):
-            receipt["status"] = "denied"
-            receipt["policy"] = error.detail
-            receipt["error"] = {"code": "OUTSIDE_ROOT_DENIED", "message": str(error)}
-        else:
-            receipt["status"] = "failed"
-            receipt["error"] = {"code": "SCRIPT_FAILED", "message": str(error), "type": type(error).__name__}
     except RevitError as error:
         receipt["status"] = error.response.get("status", "failed")
         receipt["error"] = error.response.get("error") or {"code": "REVIT_EXECUTION_FAILED", "message": str(error)}

@@ -79,8 +79,7 @@ public sealed class ProcessOperatorRunner(OperatorHost host) : IOperatorRunner
 
 /// <summary>
 /// The operator.js contract the window uses, with the PowerShell module's behavior
-/// (<c>operator/DriveIt.Operator.psm1</c>): <c>workspace get|set</c>, <c>decisions list|approve|deny</c>
-/// (only <c>pending</c> rows are listed), <c>history list</c> (newest first, at most 100),
+/// (<c>operator/DriveIt.Operator.psm1</c>): <c>workspace get|set</c>, <c>history list</c> (newest first, at most 100),
 /// <c>settings get|set-time-limit|set-require-dry-run</c> (the Script time limit and Require dry run),
 /// <c>staged get</c> (the dry run Staged Actions mode shows) and <c>clients detect</c> (Detect agents).
 /// </summary>
@@ -104,29 +103,6 @@ public sealed class OperatorClient(IOperatorRunner runner)
         if (string.IsNullOrWhiteSpace(root)) throw new OperatorException("Choose a workspace folder first.");
         var result = await runner.RunAsync(["workspace", "set", root.Trim()], cancellationToken).ConfigureAwait(false);
         return ReadRoot(Parse(result)) ?? throw new OperatorException("Drive-It did not report the saved workspace root.");
-    }
-
-    /// <summary>The outside-root requests still waiting for a decision, oldest first.</summary>
-    public async Task<IReadOnlyList<PendingRequest>> ListPendingAsync(CancellationToken cancellationToken = default)
-    {
-        var result = await runner.RunAsync(["decisions", "list"], cancellationToken).ConfigureAwait(false);
-        using var document = Parse(result);
-        var rows = new List<PendingRequest>();
-        if (document?.RootElement is { ValueKind: JsonValueKind.Array } array)
-            foreach (var row in array.EnumerateArray())
-                if (Json.String(row, "status") == "pending" && PendingRequest.FromJson(row) is { } request)
-                    rows.Add(request);
-        return rows;
-    }
-
-    /// <summary>Records a one-time approval or denial; returns the decision's new status.</summary>
-    public async Task<string?> DecideAsync(string requestId, bool approve, CancellationToken cancellationToken = default)
-    {
-        if (string.IsNullOrWhiteSpace(requestId)) throw new OperatorException("Choose a request first.");
-        var result = await runner.RunAsync(["decisions", approve ? "approve" : "deny", requestId], cancellationToken)
-            .ConfigureAwait(false);
-        using var document = Parse(result);
-        return document is null ? null : Json.String(document.RootElement, "status");
     }
 
     /// <summary>Retained run receipts, newest first (operator.js's order), at most <paramref name="limit"/>.</summary>

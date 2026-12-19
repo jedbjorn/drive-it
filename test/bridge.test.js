@@ -692,42 +692,38 @@ test("a run waits for a busy Revit within its own time, before and outside a hol
   for (const [, waitMs] of waits) assert.ok(waitMs > 15000 && waitMs <= 20000, String(waitMs));
 });
 
-test("a held run that needs an outside-root decision ends pending, rolled back and released", async (t) => {
+// Decision #107: a bridge run reaches any path the Windows user can, with no approval; the paths are canonicalized.
+test("a held run writes a file outside the root with no approval and commits", async (t) => {
   const revit = new StubRevit();
   const { root, runtime } = await fixture(t, revit);
   const outside = path.join(path.dirname(root), "outside.txt");
   const receipt = await run(runtime, `
 doc = revit.document()
-with revit.transaction("Before the decision"):
+with revit.transaction("Before the write"):
     DB.Level.Create(doc, 10)
-files.write(args["outside"], "needs a decision")`, { arguments: { outside } });
-  assert.equal(receipt.status, "pending");
-  assert.ok(receipt.policyRequests.length > 0);
-  assert.equal(revit.opened[0].endedWith, "rollback");
-  assert.deepEqual(revit.levels.map(level => level.elevation), [0]);
+files.write(args["outside"], "written")`, { arguments: { outside } });
+  assert.equal(receipt.status, "succeeded", receipt.error?.message);
+  assert.equal("policyRequests" in receipt, false);
+  assert.equal(revit.opened[0].endedWith, "commit");
+  assert.deepEqual(revit.levels.map(level => level.elevation), [0, 10]);
+  assert.equal(await readFile(outside, "utf8"), "written");
+  assert.deepEqual(receipt.changes.at(-1), { operation: "write_file", paths: [outside] });
 });
 
-test("an absolute path outside the root ends the run pending before Revit is held; approved, the same key runs", async (t) => {
+test("an absolute path outside the root reaches Revit canonicalized, with no approval", async (t) => {
   const revit = new StubRevit();
   const { root, runtime } = await fixture(t, revit);
   const outside = path.join(path.dirname(root), "outside", "model.rvt");
-  const source = "result = str(DB.ModelPathUtils.ConvertUserVisiblePathToModelPath(args['outside']).file)";
-  const request = { arguments: { outside }, idempotencyKey: "bridge-outside-path" };
-  const pending = await run(runtime, source, request);
-  assert.equal(pending.status, "pending", pending.error?.message);
-  assert.deepEqual(pending.policyRequests, [{ operation: "write_file", paths: [outside] }], "the request is listed once");
-  assert.equal(revit.opened.length, 0, "no decision is awaited while Revit is held");
-
-  await runtime.decisions.decide(pending.policyDecisionIds[0], true);
-  const approved = await run(runtime, source, request);
-  assert.equal(approved.status, "succeeded", approved.error?.message);
-  assert.equal(approved.runId, pending.runId);
-  assert.equal(approved.result, outside);
+  const given = [root, "..", "outside", "model.rvt"].join(path.sep);
+  const receipt = await run(runtime, "result = str(DB.ModelPathUtils.ConvertUserVisiblePathToModelPath(args['outside']).file)", { arguments: { outside: given } });
+  assert.equal(receipt.status, "succeeded", receipt.error?.message);
+  assert.equal(receipt.mode, "standard");
+  assert.equal(receipt.result, outside);
   const [call] = revit.opened[0].sent.map(message => message.call);
-  assert.deepEqual(call.args, [outside], "Revit gets the path the policy decided on");
+  assert.deepEqual(call.args, [outside], "Revit gets the canonical path");
 });
 
-test("in Dev Mode an absolute path outside the root reaches Revit with no decision", async (t) => {
+test("in Dev Mode an absolute path outside the root reaches Revit", async (t) => {
   const revit = new StubRevit();
   const { root, runtime } = await fixture(t, revit, { modeResolver: async () => "dev" });
   const outside = path.join(path.dirname(root), "outside", "model.rvt");
@@ -735,44 +731,25 @@ test("in Dev Mode an absolute path outside the root reaches Revit with no decisi
   assert.equal(receipt.status, "succeeded", receipt.error?.message);
   assert.equal(receipt.mode, "dev");
   assert.equal(receipt.result, outside);
-  assert.deepEqual(receipt.policyRequests, []);
-  assert.deepEqual(receipt.policyDecisionIds, []);
-  assert.deepEqual(await runtime.decisions.list(), []);
 });
 
-test("bridge paths inside the root pass; Revit content is read without a decision but not written", async (t) => {
+test("bridge reads and writes outside the root reach Revit; a path in a set value is canonicalized too", async (t) => {
   const revit = new StubRevit();
   const base = await realpath(await mkdtemp(path.join(tmpdir(), "drive-it-content-")));
   t.after(() => rm(base, { recursive: true, force: true }));
-  const { root, runtime } = await fixture(t, revit, { contentFolders: () => [base] });
+  const { root, runtime } = await fixture(t, revit);
   const inside = path.join(root, "families", "Desk.rfa");
   const library = path.join(base, "Desk.rfa");
-  const read = await run(runtime, "doc = revit.document()\ndoc.LoadFamily(args['inside'])\ndoc.LoadFamily(args['library'])", { arguments: { inside, library } });
-  assert.equal(read.status, "succeeded", read.error?.message);
-  assert.deepEqual(read.policyRequests, []);
-  assert.deepEqual(revit.loaded, [[inside], [library]]);
-
-  const write = await run(runtime, "doc = revit.document()\ndoc.Export(args['library'])", { arguments: { library } });
-  assert.equal(write.status, "pending");
-  assert.deepEqual(write.policyRequests[0], { operation: "write_file", paths: [library] });
-  assert.equal(revit.loaded.length, 2, "the export never reached Revit");
-});
-
-test("a bridge path that needs a decision inside a hold rolls the run back; a path in a set value is checked too", async (t) => {
-  const revit = new StubRevit();
-  const { root, runtime } = await fixture(t, revit);
-  const outside = path.join(path.dirname(root), "elsewhere");
+  const exported = path.join(base, "export.ifc");
   const receipt = await run(runtime, `
 doc = revit.document()
-with revit.transaction("Before the decision"):
-    DB.Level.Create(doc, 10)
-revit.element(30).Name = args["outside"]`, { arguments: { outside } });
-  assert.equal(receipt.status, "pending");
-  assert.deepEqual(receipt.policyRequests[0], { operation: "write_file", paths: [outside] });
-  assert.equal(revit.opened[0].endedWith, "rollback");
-  assert.deepEqual(revit.levels.map(level => level.elevation), [0]);
-  assert.deepEqual(receipt.transactions, [], "the rolled-back transaction is not reported");
-  assert.equal(revit.levels[0].name, "Level 1");
+doc.LoadFamily(args['inside'])
+doc.LoadFamily(args['library'])
+doc.Export(args['exported'])
+revit.element(30).Name = args['named']`, { arguments: { inside, library, exported, named: [base, "sub", "..", "name"].join(path.sep) } });
+  assert.equal(receipt.status, "succeeded", receipt.error?.message);
+  assert.deepEqual(revit.loaded, [[inside], [library], [exported]]);
+  assert.equal(revit.levels[0].name, path.join(base, "name"));
 });
 
 test("committed transactions are reported with their ids; a later failure keeps only those before a save", async (t) => {
@@ -858,17 +835,24 @@ result = {"loaded": loaded, "family": family.Name, "errors": errors, "repr": rep
   ]);
 });
 
-test("Dev Mode's server instructions say there are no refusals or approvals and leave out the guardrail lines", () => {
+test("Dev Mode's server instructions say there are no refusals and leave out the guardrail lines", () => {
   const dev = serverInstructions("dev");
   assert.equal(serverInstructions("standard"), SERVER_INSTRUCTIONS);
   assert.doesNotMatch(SERVER_INSTRUCTIONS, /Dev Mode/);
-  assert.match(dev, /no refusals and no approvals/);
+  assert.match(dev, /There are no refusals, and nothing waits for a person/);
+  assert.doesNotMatch(dev, /Guardrails: no run waits/);
   assert.match(dev, /disposable test machine/);
   for (const line of [GUARDRAIL_STATEMENT, BUILT_IN_DOCUMENTS_GUIDANCE]) {
     assert.ok(SERVER_INSTRUCTIONS.includes(line), line);
     assert.ok(!dev.includes(line), line);
   }
   for (const statement of SAFETY_AND_ABILITY.filter(line => line !== GUARDRAIL_STATEMENT)) assert.ok(dev.includes(statement), statement);
+  // Decision #107: standard mode promises no approval and lists the guardrails that remain.
+  assert.doesNotMatch(SERVER_INSTRUCTIONS, /approv/i);
+  assert.match(SERVER_INSTRUCTIONS, /Guardrails: no run waits for a person\. Scripts read and write any path the signed-in Windows user can/);
+  for (const guardrail of [/allowlisted Python modules/, /starting processes or threads, installing packages and loading native code are refused/, /changes only its targets/, /With Require dry run on/]) {
+    assert.match(SERVER_INSTRUCTIONS, guardrail);
+  }
   for (const line of BRIDGE_GUIDANCE.filter(line => line !== BUILT_IN_DOCUMENTS_GUIDANCE)) assert.ok(dev.includes(`- ${line}`), line);
 });
 

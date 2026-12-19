@@ -78,26 +78,6 @@ function Set-DriveItWorkspace {
     return Invoke-DriveItOperator -Arguments @('workspace', 'set', $Root)
 }
 
-function Get-DriveItPendingApprovals {
-    $decisions = Invoke-DriveItOperator -Arguments @('decisions', 'list')
-    foreach ($decision in $decisions) {
-        if ($decision.status -eq 'pending') {
-            $decision
-        }
-    }
-}
-
-function Set-DriveItApprovalDecision {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][string]$RequestId,
-        [Parameter(Mandatory)][ValidateSet('approved', 'denied')][string]$Decision
-    )
-
-    $action = if ($Decision -eq 'approved') { 'approve' } else { 'deny' }
-    return Invoke-DriveItOperator -Arguments @('decisions', $action, $RequestId)
-}
-
 function Get-DriveItRunHistory {
     [CmdletBinding()]
     param([ValidateRange(1, 1000)][int]$Limit = 100)
@@ -116,9 +96,7 @@ function Get-DriveItRunHistory {
 Export-ModuleMember -Function @(
     'Get-DriveItDataDirectory',
     'Get-DriveItMcpConfigurationPath',
-    'Get-DriveItPendingApprovals',
     'Get-DriveItRunHistory',
     'Get-DriveItWorkspace',
-    'Set-DriveItApprovalDecision',
     'Set-DriveItWorkspace'
 )

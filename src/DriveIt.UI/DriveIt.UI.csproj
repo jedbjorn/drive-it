@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    DriveIt.UI: the Drive-It operator window (workspace root, outside-root requests, run
-    history) with the RST family theme copied from splash-it (Theme.xaml, Theming/). No Revit
+    DriveIt.UI: the Drive-It operator window (workspace root, run history, the settings
+    drawer and Staged Actions) with the RST family theme copied from splash-it (Theme.xaml, Theming/). No Revit
     references: the Revit add-in passes its detected theme and main-window handle in, and
     DriveIt.Operator.exe hosts the same window from the Start Menu. The operator.js client
     and labels live in DriveIt.Core so they are unit tested on any OS.

@@ -5,7 +5,7 @@ const dataDirectory = process.env.DRIVE_IT_DATA_DIR;
 const stateFile = path.join(dataDirectory, "operator-stub.json");
 const state = fs.existsSync(stateFile)
   ? JSON.parse(fs.readFileSync(stateFile, "utf8"))
-  : { decisions: [], history: [] };
+  : { history: [] };
 const [area, action, value] = process.argv.slice(2);
 
 function save() {
@@ -27,16 +27,6 @@ try {
     state.root = root;
     save();
     print({ root });
-  } else if (area === "decisions" && action === "list") {
-    print(state.decisions);
-  } else if (area === "decisions" && ["approve", "deny"].includes(action) && value) {
-    const decision = state.decisions.find(row => row.id === value);
-    if (!decision) throw new Error(`Unknown outside-root decision: ${value}`);
-    if (decision.status !== "pending") throw new Error(`Decision ${value} is ${decision.status}.`);
-    decision.status = action === "approve" ? "approved" : "denied";
-    decision.updatedAt = new Date().toISOString();
-    save();
-    print(decision);
   } else if (area === "history" && action === "list") {
     print([...state.history].sort((a, b) => b.startedAt.localeCompare(a.startedAt)));
   } else if (area === "history" && action === "get" && value) {

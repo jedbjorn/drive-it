@@ -473,7 +473,7 @@ try {
     $shortcut.TargetPath = $launch.FilePath
     $shortcut.Arguments = $launch.Arguments
     $shortcut.WorkingDirectory = Join-Path $app 'operator'
-    $shortcut.Description = 'Choose the workspace, approve requests, and review what the agent ran.'
+    $shortcut.Description = 'Choose the workspace and review what the agent ran.'
     $shortcut.Save()
 
     # The mode's two keys (server/mode.js reads them): the admin marker first for dev, the user file

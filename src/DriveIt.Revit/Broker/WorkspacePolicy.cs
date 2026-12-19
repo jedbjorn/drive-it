@@ -1,8 +1,11 @@
 using System.Text.RegularExpressions;
-using DriveIt.Core.Mode;
 
 namespace DriveIt.Revit.Broker;
 
+/// <summary>
+/// Path canonicalization for the broker: the workspace root and every path an operation reaches. Every path is allowed,
+/// in standard mode and Dev Mode alike (decision #107); Windows ACLs decide what the signed-in user can reach.
+/// </summary>
 public static class WorkspacePolicy
 {
     // At least two characters before the colon distinguish a model scheme from a Windows drive.
@@ -10,12 +13,6 @@ public static class WorkspacePolicy
     private static readonly Regex ModelScheme = new(@"^\s*[a-z][a-z0-9+. -]+:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     internal static bool IsNonFilePath(string? path) => path is not null && ModelScheme.IsMatch(path);
-
-    /// <summary>
-    /// An outside-root path needs a person's decision (policy_required) in standard; in Dev Mode (spec #10) every path
-    /// is allowed and the check is skipped.
-    /// </summary>
-    public static bool DecisionRequired => !InstallMode.IsDev;
 
     public static string CanonicalRoot(string? path)
     {
@@ -62,40 +59,6 @@ public static class WorkspacePolicy
         }
 
         return Path.TrimEndingDirectorySeparator(current);
-    }
-
-    public static bool IsInside(string root, string path)
-    {
-        if (string.Equals(root, path, StringComparison.OrdinalIgnoreCase))
-            return true;
-        var prefix = root + Path.DirectorySeparatorChar;
-        return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
-    }
-
-    public static bool IsCovered(OutsideRootApproval? approval, string operation, string path)
-    {
-        if (approval is null || string.IsNullOrWhiteSpace(approval.DecisionId) || approval.Grants is null)
-            return false;
-
-        foreach (var grant in approval.Grants)
-        {
-            if (grant is null || grant.Paths is null ||
-                !string.Equals(grant.Operation, operation, StringComparison.Ordinal))
-                continue;
-            foreach (var grantedPath in grant.Paths)
-            {
-                try
-                {
-                    if (string.Equals(Canonicalize(grantedPath, "outsideRootApproval.grants.paths"), path,
-                            StringComparison.OrdinalIgnoreCase))
-                        return true;
-                }
-                catch (RequestRejectedException)
-                {
-                }
-            }
-        }
-        return false;
     }
 
     private static string? ResolveLink(string path)

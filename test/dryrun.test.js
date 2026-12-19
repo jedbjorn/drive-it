@@ -286,10 +286,8 @@ test("a dry run's first note follows its outcome: only a succeeded one says its 
   assert.equal(opening("failed", "SCRIPT_FAILED"), DRY_RUN_NOTES.failed);
   assert.equal(opening("failed", "stopped_by_user"), DRY_RUN_NOTES.stopped);
   assert.equal(opening("timed_out", "RUN_TIMEOUT"), DRY_RUN_NOTES.timedOut);
-  assert.equal(opening("denied"), DRY_RUN_NOTES.denied);
-  assert.equal(opening("pending"), DRY_RUN_NOTES.pending);
   assert.equal(opening("failed", "rollback_failed", false), DRY_RUN_NOTES.notRolledBack);
-  for (const note of [DRY_RUN_NOTES.failed, DRY_RUN_NOTES.timedOut, DRY_RUN_NOTES.stopped, DRY_RUN_NOTES.denied, DRY_RUN_NOTES.pending]) {
+  for (const note of [DRY_RUN_NOTES.failed, DRY_RUN_NOTES.timedOut, DRY_RUN_NOTES.stopped]) {
     assert.doesNotMatch(note, /applied/);
     assert.match(note, /rolled back: nothing was kept and nothing was saved\.$/);
   }
@@ -305,7 +303,7 @@ test("a save in a dry run fails with not_allowed_in_dry_run, rolled back", async
   assert.deepEqual(revit.levels, ["Level 1"]);
 });
 
-test("file writes in a dry run are skipped and listed, inside and outside the root, with no decision", async (t) => {
+test("file writes in a dry run are skipped and listed, inside and outside the root", async (t) => {
   const { root, outside, runtime } = await fixture(t);
   const existing = path.join(root, "keep.txt");
   await writeFile(existing, "original");
@@ -332,16 +330,14 @@ result = {"read_back": read_back, "original": files.read(${JSON.stringify(existi
   assert.equal(await exists(path.join(outside, "outside.txt")), false);
   assert.equal(await readFile(existing, "utf8"), "original");
   assert.deepEqual(receipt.skippedFileWrites, [
-    { operation: "write_file", path: path.join(root, "inside.txt"), outsideRoot: false },
-    { operation: "write_file", path: path.join(outside, "outside.txt"), outsideRoot: true },
-    { operation: "write_file", path: path.join(root, "plain.bin"), outsideRoot: false },
-    { operation: "write_directory", path: path.join(root, "made", "deep"), outsideRoot: false },
-    { operation: "rename_file", path: existing, outsideRoot: false },
-    { operation: "rename_file", path: path.join(root, "renamed.txt"), outsideRoot: false },
-    { operation: "delete_file", path: existing, outsideRoot: false },
+    { operation: "write_file", path: path.join(root, "inside.txt") },
+    { operation: "write_file", path: path.join(outside, "outside.txt") },
+    { operation: "write_file", path: path.join(root, "plain.bin") },
+    { operation: "write_directory", path: path.join(root, "made", "deep") },
+    { operation: "rename_file", path: existing },
+    { operation: "rename_file", path: path.join(root, "renamed.txt") },
+    { operation: "delete_file", path: existing },
   ]);
-  assert.deepEqual(await runtime.decisions.list(), [], "a skipped write asks nothing");
-  assert.deepEqual(receipt.policyRequests, []);
   assert.ok(receipt.notes.includes(DRY_RUN_NOTES.skippedFileWrites));
   assert.equal(receipt.changes.length, 0, "a skipped write is not a change");
 });
@@ -360,7 +356,7 @@ test("a write a dry run cannot skip is refused with not_allowed_in_dry_run", asy
   }
 });
 
-test("a bridge call that writes a file is refused in a dry run, its paths listed, with no decision and nothing sent to Revit", async (t) => {
+test("a bridge call that writes a file is refused in a dry run, its paths listed, and nothing sent to Revit", async (t) => {
   for (const mode of [undefined, "dev"]) {
     const { root, outside, runtime, revit } = await fixture(t, new StubRevit(), mode ? { modeResolver: async () => mode } : {});
     for (const [where, folder] of [["inside", root], ["outside", outside]]) {
@@ -371,18 +367,16 @@ test("a bridge call that writes a file is refused in a dry run, its paths listed
         assert.equal(receipt.status, "failed", label);
         assert.equal(receipt.error.code, "not_allowed_in_dry_run", label);
         assert.match(receipt.error.message, form === "call" ? /^Export would write/ : /^FilePath would write/, label);
-        assert.deepEqual(receipt.skippedFileWrites, [{ operation: "write_file", path: target, outsideRoot: where === "outside" }], label);
-        assert.deepEqual(receipt.policyRequests, [], label);
+        assert.deepEqual(receipt.skippedFileWrites, [{ operation: "write_file", path: target }], label);
         assert.equal(receipt.rolledBack, true, label);
       }
     }
     const sent = revit.opened.flatMap(hold => hold.sent.map(message => message.call?.op));
     assert.ok(!sent.includes("call") && !sent.includes("set"), `no write reaches Revit: ${sent}`);
-    assert.deepEqual(await runtime.decisions.list(), [], "a refused write asks nothing");
   }
 });
 
-test("a real run's bridge export still goes through the workspace policy to Revit", async (t) => {
+test("a real run's bridge export goes to Revit", async (t) => {
   const { root, runtime, revit } = await fixture(t);
   const target = path.join(root, "plans.dwg");
   const receipt = await run(runtime, `doc = revit.document()\ndoc.Export(${JSON.stringify(target)}, 'plan')`);

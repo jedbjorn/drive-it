@@ -31,7 +31,7 @@ public sealed class App : IExternalApplication
     /// <summary>The button's permanent name; RST keys on it.</summary>
     public const string OpenOperatorButtonName = "DriveIt.OpenOperator";
 
-    public const string OpenOperatorToolTip = "Choose the workspace, approve requests, and review what the agent ran.";
+    public const string OpenOperatorToolTip = "Choose the workspace and review what the agent ran.";
 
     private const int MaximumRequestBytes = 1024 * 1024;
     private CancellationTokenSource? stopping;
