@@ -204,12 +204,12 @@
             <span class="feature-number">03</span>
             <h3>Receipts</h3>
             <p>Every run is kept in a history on your PC: its name, what it changed, Revit's warnings, and whether it succeeded, failed or was only partly applied.</p>
-            <a href="/docs/how-it-works/#workspace-and-outside-root-decisions">Run history <span aria-hidden="true">→</span></a>
+            <a href="/docs/how-it-works/#workspace-and-run-history">Run history <span aria-hidden="true">→</span></a>
           </article>
           <article class="feature-card">
             <span class="feature-number">04</span>
             <h3>Guardrails</h3>
-            <p>Scripts work inside the workspace folder you choose. A script that reaches outside it waits for your approval, and each script has a time limit you set.</p>
+            <p>Scripts run with your Windows rights, cannot install packages or start other programs, and change only the documents they target. Your agent app can show each script before it runs, and each script has a time limit you set.</p>
             <a href="/docs/api-bridge/#guardrails">The guardrails <span aria-hidden="true">→</span></a>
           </article>
           <article class="feature-card">
@@ -263,7 +263,7 @@
     <section class="section panel-section" id="window">
       <div class="container panel-grid">
         <figure class="panel-shot">
-          <img src="images/drive-it-window.png" alt="The Drive-It window: the workspace root, the script time limit, outside-root requests waiting for a decision, and the run history with one run's receipt" width="821" height="698" loading="lazy">
+          <img src="images/drive-it-window.png" alt="The Drive-It window: the workspace root and the run history with one run's receipt" width="821" height="698" loading="lazy">
           <figcaption>The Drive-It window, with the receipt of one run</figcaption>
         </figure>
         <div class="panel-copy">
@@ -271,13 +271,12 @@
           <h2>You stay in charge.</h2>
           <p>One small window holds the settings and the record. Open it from the Start Menu, or from the Add-Ins tab in Revit.</p>
           <ul class="check-list">
-            <li>Choose the folder scripts may read and change</li>
+            <li>Choose the home folder that holds the script library</li>
             <li>Set how long one script may run, from 10 to 600 seconds</li>
             <li>Require a dry run before the agent changes your model, and see what it would change</li>
-            <li>Approve or deny a script that asks to reach outside the folder</li>
             <li>Read the receipt of any run, including the ones that failed</li>
           </ul>
-          <a class="text-link" href="/docs/how-it-works/#workspace-and-outside-root-decisions">Workspace and outside-root decisions <span aria-hidden="true">→</span></a>
+          <a class="text-link" href="/docs/how-it-works/#workspace-and-run-history">Workspace and run history <span aria-hidden="true">→</span></a>
         </div>
       </div>
     </section>

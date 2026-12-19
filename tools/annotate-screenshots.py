@@ -26,18 +26,6 @@ BOX_WIDTH = 3
 
 # name: (source under docs/, [(x0, y0, x1, y1, badge position), ...]); the badge number is the list position.
 SHOTS = {
-    "drive-it-window.png": (
-        "screenshots/f11-ux/host-home-light-after.png",
-        [
-            (24, 47, 193, 76, "tl"),  # Staged Actions | Home
-            (820, 48, 896, 74, "tr"),  # Settings
-            (25, 86, 895, 180, "tl"),  # Workspace root
-            (25, 193, 895, 419, "tl"),  # Outside-root requests
-            (37, 465, 357, 718, "bl"),  # Run history
-            (369, 465, 883, 718, "br"),  # Receipt
-            (22, 737, 508, 759, "r"),  # MCP configuration
-        ],
-    ),
     "staged-actions.png": (
         "screenshots/f11-ux/revit-staged-light-after.png",
         [
