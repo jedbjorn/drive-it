@@ -62,6 +62,8 @@ public sealed class HoldSummary
     public JsonArray? Actions { get; set; }
     /// <summary>A dry run that changed a workshared document: the release of borrowed elements, per document (D17).</summary>
     public JsonArray? Worksharing { get; set; }
+    /// <summary>Spec #33: Revit dialogs met during the hold, with Auto-dismiss Revit dialogs on; null when none.</summary>
+    public List<DialogRecord>? Dialogs { get; set; }
 }
 
 public sealed class HoldWarning
@@ -142,6 +144,12 @@ internal sealed class HeldRun : IHeldDocuments
     public DateTimeOffset StartedAt { get; private set; }
     public DateTimeOffset Deadline { get; private set; }
     public int Calls { get; private set; }
+
+    /// <summary>
+    /// Spec #33: the Revit dialogs met while this hold was served (RevitBroker's hold handler opens the dialog gate with
+    /// this list). Revit's thread only; copied onto the summary as the hold ends.
+    /// </summary>
+    public List<DialogRecord> Dialogs { get; } = [];
 
     /// <summary>The hold.begin reply, once Revit's thread has entered the hold (or refused it).</summary>
     public Task<string> Begun => begun.Task;
@@ -255,6 +263,7 @@ internal sealed class HeldRun : IHeldDocuments
         finally
         {
             var result = End(reason);
+            result.Dialogs = Dialogs.Count == 0 ? null : [.. Dialogs];
             try
             {
                 application.Application.FailuresProcessing -= OnFailuresProcessing;

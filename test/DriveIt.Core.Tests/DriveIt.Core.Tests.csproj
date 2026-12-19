@@ -41,6 +41,7 @@
     <Compile Include="../../src/DriveIt.Revit/Bridge/RequireDryRun.cs" Link="Broker/RequireDryRun.cs" />
     <Compile Include="../../src/DriveIt.Revit/Bridge/Guardrails.cs" Link="Bridge/Guardrails.cs" />
     <Compile Include="../../src/DriveIt.Revit/Bridge/BridgeException.cs" Link="Bridge/BridgeException.cs" />
+    <Compile Include="../../src/DriveIt.Revit/Broker/DialogGate.cs" Link="Broker/DialogGate.cs" />
   </ItemGroup>
 
 </Project>

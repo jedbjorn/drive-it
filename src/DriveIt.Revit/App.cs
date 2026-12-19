@@ -57,8 +57,48 @@ public sealed class App : IExternalApplication
 
         controlled = application;
         ConnectHoldStatus();
+        ConnectDialogs(application);
         AddRibbon(application);
         return Result.Succeeded;
+    }
+
+    /// <summary>
+    /// Spec #33 "Auto-dismiss Revit dialogs" (decision #111): every Revit dialog passes through
+    /// <see cref="DialogGate"/>, which leaves it untouched unless a broker handler is serving a Drive-It request and the
+    /// user turned the setting on in the Drive-It window. Read from the install's settings.json once per request.
+    /// </summary>
+    private static void ConnectDialogs(UIControlledApplication application)
+    {
+        try
+        {
+            var host = OperatorHost.ForAssemblyDirectory(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location));
+            DialogGate.Setting = () => AutoDismissDialogs.Read(host);
+            application.DialogBoxShowing += OnDialogBoxShowing;
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"Drive-It: watching Revit dialogs failed ({exception.GetType().Name}: {exception.Message}).");
+        }
+    }
+
+    /// <summary>Raised on Revit's thread before a dialog shows; OverrideResult answers it without showing it.</summary>
+    private static void OnDialogBoxShowing(object? sender, DialogBoxShowingEventArgs e)
+    {
+        try
+        {
+            var record = DialogGate.Answer(e.OverrideResult, () => e.DialogId, () => e switch
+            {
+                TaskDialogShowingEventArgs task => task.Message,
+                MessageBoxShowingEventArgs box => box.Message,
+                _ => null,
+            });
+            if (record is not null)
+                Trace.WriteLine($"Drive-It: Revit dialog '{record.DialogId}' answered {record.Answer}.");
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"Drive-It: answering a Revit dialog failed ({exception.GetType().Name}: {exception.Message}).");
+        }
     }
 
     /// <summary>
@@ -231,6 +271,14 @@ public sealed class App : IExternalApplication
 
     public Result OnShutdown(UIControlledApplication application)
     {
+        try
+        {
+            application.DialogBoxShowing -= OnDialogBoxShowing;
+        }
+        catch (Exception)
+        {
+            // Revit is closing; nothing left to unsubscribe from.
+        }
         try
         {
             application.ThemeChanged -= OnThemeChanged;
