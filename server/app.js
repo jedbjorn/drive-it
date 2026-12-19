@@ -193,7 +193,9 @@ export function createDriveItServer(options = {}) {
         try {
           info = await sessionReader(processId);
         } catch (error) {
-          return { isError: true, content: [{ type: "text", text: `Could not inspect Revit process ${processId}. ${sessionError(error)} ${sessionRecovery(error)}` }] };
+          // A pipe still busy after the retries is the same stall discovery reports as busy (decision #110).
+          const hint = error.code === "EBUSY" ? `${REVIT_DIALOG_HINT} ` : "";
+          return { isError: true, content: [{ type: "text", text: `Could not inspect Revit process ${processId}. ${sessionError(error)} ${hint}${sessionRecovery(error)}` }] };
         }
         openDocuments = await documentsReader(processId);
       }

@@ -36,6 +36,7 @@ async function serve(mode, base) {
   const sessionReader = async id => {
     const row = await item(id);
     if (!row) throw pipeError("ENOENT");
+    if (row.busy) throw pipeError("EBUSY");
     // The greeting comes off Revit's thread, so a "busy" Revit still sends it.
     if (row.stall && row.stall !== "busy") throw stallError(row.stall);
     return { ...greeting(id, row.version), connectionIdentity: `test:${id}` };
@@ -210,6 +211,9 @@ async function testDiscovery(t, mode) {
     hinted(await inspect(Number(id)), new RegExp(`^Could not inspect Revit process ${id}\\. Revit (connection timed out|disconnected before).*${DIALOG_HINT.source}.*Never launch another Revit`));
     hinted(await capture({ processId: Number(id), document: { uniqueId: `document-${id}` } }), new RegExp(`EXPORT_FAILED.*${DIALOG_HINT.source}.*No image was captured`));
   }
+  // An explicit processId whose pipe stays busy after the retries: the same stall discovery lists as busy.
+  await setState([111, 222, 333].map(id => processRow(id)), { ...pipes, 714: { busy: true } });
+  hinted(await inspect(714), new RegExp(`^Could not inspect Revit process 714\\. connect EBUSY ${DIALOG_HINT.source} Call get_revit_session again.*Never launch another Revit`));
 
   await setState([
     ...[111, 444, 555, 666, 777, 888, 901, 902].map(id => processRow(id)), processRow(333, FOREIGN_SID),
