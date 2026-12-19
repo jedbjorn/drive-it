@@ -578,6 +578,7 @@ export class ReferenceImages {
         if (this.closed) throw captureError("SESSION_CLOSING", "This MCP session is shutting down; no capture was taken.", { stage: "export" });
         if (signal?.aborted) throw captureError("EXPORT_FAILED", "The request was cancelled while Revit was busy; no capture was taken.", { stage: "export" });
         const failure = captureError("EXPORT_FAILED", `The capture did not complete in Revit: ${error.message}`, { stage: "export" });
+        failure.cause = error;
         failure.sessionConnectionFailed = session === null || isSessionConnectionError(error);
         throw failure;
       }
