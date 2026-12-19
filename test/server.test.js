@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:net";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -180,7 +180,7 @@ test("execute_script uses the greeting and newline JSON broker contract", { skip
   assert.equal(envelopes.length, 1);
   assert.equal(envelopes[0].type, "model.execute");
   assert.equal(envelopes[0].operations[0].type, "create_level");
-  assert.equal(envelopes[0].outsideRootApproval, undefined);
+  assert.equal("outsideRootApproval" in envelopes[0], false);
 });
 
 test("session detail tells the agent where to work", async (t) => {
@@ -267,12 +267,14 @@ test("the server instructions name both supported Revit versions", () => {
   assert.doesNotMatch(serverInstructions("dev"), /Revit 2026 session/);
 });
 
-test("a pending run tells the agent to resume with the same idempotency key", async (t) => {
-  const base = await mkdtemp(path.join(tmpdir(), "drive-it-resume-"));
+// Spec #33 A1, A2: a write outside the workspace runs at once; no approval text reaches the agent.
+test("a write outside the workspace succeeds with no approval and no decisions row", async (t) => {
+  const base = await mkdtemp(path.join(tmpdir(), "drive-it-open-paths-"));
   t.after(() => rm(base, { recursive: true, force: true }));
   const root = path.join(base, "root");
+  const dataDir = path.join(base, "data");
   const runtime = new Runtime({
-    dataDir: path.join(base, "data"),
+    dataDir,
     sessionReader: async processId => ({ processId, version: "2026", build: "test", connectionIdentity: "test-session" }),
   });
   await mkdir(root);
@@ -280,19 +282,26 @@ test("a pending run tells the agent to resume with the same idempotency key", as
   const { server } = createDriveItServer({ runtime, processResolver: async processId => processId ?? 123 });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
-  const client = new Client({ name: "drive-it-resume-test", version: "1" });
+  const client = new Client({ name: "drive-it-open-paths-test", version: "1" });
   await client.connect(clientTransport);
   t.after(() => client.close());
-  await client.listTools();
+  const tools = await client.listTools();
+  const execute = tools.tools.find(tool => tool.name === "execute_script");
+  assert.doesNotMatch(JSON.stringify(execute.inputSchema), /approv/i);
 
+  const target = path.join(base, "outside.txt");
   const result = await client.callTool({ name: "execute_script", arguments: {
     displayName: "Write a note outside the workspace",
     source: "files.write(args['path'], 'x')",
-    arguments: { path: path.join(base, "outside.txt") },
-    idempotencyKey: "resume-me",
+    arguments: { path: target },
+    idempotencyKey: "open-path",
   } });
-  assert.equal(result.structuredContent.status, "pending");
+  assert.ok(!result.isError, result.content[0].text);
+  assert.equal(result.structuredContent.status, "succeeded");
   assert.equal(result.structuredContent.session.processId, 123);
-  assert.match(result.content[0].text, /^WAITING FOR THE USER/);
-  assert.match(result.content[0].text, /idempotencyKey "resume-me"/);
+  assert.deepEqual(result.structuredContent.changes, [{ operation: "write_file", paths: [await realpath(target)] }]);
+  assert.doesNotMatch(result.content[0].text, /WAITING FOR THE USER|DENIED BY THE USER/);
+  assert.equal(await readFile(target, "utf8"), "x");
+  await assert.rejects(access(path.join(dataDir, "decisions")), error => error.code === "ENOENT");
 });
+

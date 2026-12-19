@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { revitContent, revitContentFolders } from "../server/content.js";
+import { revitContent } from "../server/content.js";
 import { EventEmitter } from "node:events";
 import { openPipe } from "../server/session.js";
 
@@ -29,10 +29,8 @@ test("Revit's installed templates, family template folders, and libraries are li
   await mkdir(path.join(root2027, "Templates", "English"), { recursive: true });
   await writeFile(path.join(root2027, "Templates", "English", "default.rte"), "");
   assert.deepEqual((await revitContent("2027", programData)).projectTemplates, [path.join(root2027, "Templates", "English", "default.rte")]);
-  assert.deepEqual(revitContentFolders("2027", programData), ["Templates", "Family Templates", "Libraries"].map(name => path.join(root2027, name)));
   // No session version, no content: never a fixed year's folders.
   assert.deepEqual(await revitContent(undefined, programData), empty);
-  assert.deepEqual(revitContentFolders(null, programData), []);
 });
 
 test("back-to-back reads ride out the add-in re-creating its pipe", { skip: process.platform !== "win32" }, async (t) => {

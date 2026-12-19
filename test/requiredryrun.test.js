@@ -250,26 +250,25 @@ test("two real runs at once take one dry run between them", async (t) => {
   assert.deepEqual(both.map(receipt => receipt.rehearsedBy).sort(), [dry.runId, null].sort());
 });
 
-test("a real run pending on an outside-root decision keeps its dry run when retried under the same key", async (t) => {
+// Spec #33 A3: a real run stored pending before decision #107 keeps the dry run it took when retried under its key.
+test("an old pending real run keeps its dry run when retried under the same key", async (t) => {
   const { runtime, outside, revit } = await fixture(t);
   await runtime.settings.setRequireDryRun("on");
   const target = path.join(outside, "read.txt");
   await writeFile(target, "x");
   const source = `files.read(${JSON.stringify(target)})\n${LEVEL}`;
   const dry = await run(runtime, source, { dryRun: true });
-  assert.equal(dry.status, "pending", "the dry run's outside-root read waits for a decision");
-  await runtime.decisions.decide(dry.policyDecisionIds[0], true);
-  const retriedDry = await run(runtime, source, { dryRun: true, idempotencyKey: dry.idempotencyKey });
-  assert.equal(retriedDry.status, "succeeded", retriedDry.error?.message);
+  assert.equal(dry.status, "succeeded", "an outside-root read needs no decision");
 
   const real = await run(runtime, source, { idempotencyKey: "pending-real" });
-  assert.equal(real.status, "pending");
-  assert.equal(real.rehearsedBy, retriedDry.runId);
-  await runtime.decisions.decide(real.policyDecisionIds[0], true);
+  assert.equal(real.status, "succeeded", real.error?.message);
+  assert.equal(real.rehearsedBy, dry.runId);
+  await runtime.history.save({ ...real, status: "pending", completedAt: null, policyDecisionIds: ["old"], policyRequests: [] });
   const retried = await run(runtime, source, { idempotencyKey: "pending-real" });
   assert.equal(retried.status, "succeeded", retried.error?.message);
-  assert.equal(retried.rehearsedBy, retriedDry.runId, "the retry keeps the dry run it took");
-  assert.deepEqual(revit.batches.at(-1).requireDryRun, { rehearsed: true, documents: retriedDry.changedDocuments }, "and the documents it changed");
+  assert.equal(retried.runId, real.runId);
+  assert.equal(retried.rehearsedBy, dry.runId, "the retry keeps the dry run it took");
+  assert.deepEqual(revit.batches.at(-1).requireDryRun, { rehearsed: true, documents: dry.changedDocuments }, "and the documents it changed");
 });
 
 test("an unrehearsed workspace file write is refused by the worker and nothing is written; a rehearsed one writes", async (t) => {
@@ -315,7 +314,7 @@ test("Dev Mode: an unrehearsed files.* write is refused the same way, and the ru
   assert.equal(real.rehearsedBy, dry.runId);
 });
 
-test("an unrehearsed bridge call that writes a file is refused before Revit, with no decision asked", async (t) => {
+test("an unrehearsed bridge call that writes a file is refused before Revit", async (t) => {
   const { runtime, revit, outside } = await fixture(t);
   await runtime.settings.setRequireDryRun("on");
   const target = path.join(outside, "schedule.csv");
@@ -323,7 +322,6 @@ test("an unrehearsed bridge call that writes a file is refused before Revit, wit
   const receipt = await run(runtime, source);
   assert.equal(receipt.status, "failed");
   assert.equal(receipt.error.code, "dry_run_required");
-  assert.deepEqual(receipt.policyDecisionIds, []);
   assert.equal(revit.holds[0].sent.some(message => message.call?.op === "call"), false, "the export never reached Revit");
   assert.deepEqual(revit.holds[0].options.requireDryRun, { rehearsed: false }, "the hold is told too");
 });
@@ -336,7 +334,6 @@ test("a direct save-as is not allowed while the setting is on, before Revit and 
   assert.equal(receipt.status, "failed");
   assert.equal(receipt.error.code, "not_allowed_while_dry_run_required");
   assert.match(receipt.error.message, /Document\.SaveAs is not allowed while Require dry run is on.*ask them to save in Revit/s);
-  assert.deepEqual(receipt.policyDecisionIds, []);
   assert.equal(revit.holds[0].sent.some(message => message.call?.op === "call"), false, "the save-as never reached Revit");
   assert.equal(await exists(target), false);
 });
@@ -370,13 +367,12 @@ test("Staged Actions shows the newest completed dry run in this workspace, Appli
   assert.equal(JSON.parse(cli.stdout).dryRun.runId, failed.runId);
 });
 
+// Spec #33 A3: a dry run stored pending before decision #107 is still not shown.
 test("a pending dry run is not shown; the last completed one stays", async (t) => {
-  const { runtime, root, outside } = await fixture(t);
+  const { runtime, root } = await fixture(t);
   const done = await run(runtime, LEVEL, { dryRun: true });
-  const target = path.join(outside, "read.txt");
-  await writeFile(target, "x");
-  const pending = await run(runtime, `files.read(${JSON.stringify(target)})`, { dryRun: true });
-  assert.equal(pending.status, "pending");
+  const later = new Date(Date.parse(done.startedAt) + 1000).toISOString();
+  await runtime.history.save({ ...done, runId: "old-pending-dry", idempotencyKey: "old-pending-dry", status: "pending", startedAt: later, completedAt: null });
   assert.equal((await stagedDryRun(runtime.history, root)).dryRun.runId, done.runId);
 });
 

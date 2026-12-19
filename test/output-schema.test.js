@@ -209,14 +209,38 @@ test("a failed dry run's receipt passes the client's output-schema check, which 
   assert.deepEqual(result.structuredContent.changedDocuments, [{ title: "Tower", path: "C:\\Models\\Tower.rvt" }]);
 });
 
-test("a pending dry run's receipt passes the client's output-schema check", async (t) => {
+test("a dry run's skipped outside-root write passes the client's output-schema check, with no outsideRoot flag", async (t) => {
   const { client, outside } = await fixture(t);
-  const target = path.join(outside, "read.txt");
-  await writeFile(target, "x");
-  const result = await call(client, { source: `files.read(${JSON.stringify(target)})`, dryRun: true });
+  const target = path.join(outside, "write.txt");
+  const result = await call(client, { source: `files.write(${JSON.stringify(target)}, "x")`, dryRun: true });
   assert.ok(!result.isError, result.content.at(-1).text);
-  assert.equal(result.structuredContent.status, "pending");
-  assert.deepEqual(result.structuredContent.changedDocuments, []);
+  assert.equal(result.structuredContent.status, "succeeded");
+  assert.deepEqual(result.structuredContent.skippedFileWrites, [{ operation: "write_file", path: target }]);
+  assert.equal("policyDecisionIds" in result.structuredContent, false);
+});
+
+// Spec #33 A3: receipts stored before decision #107 keep their decision fields, and still replay.
+test("pending and denied receipts stored before decision #107 still pass the client's output-schema check", async (t) => {
+  const { client, dataDir, outside } = await fixture(t);
+  const target = path.join(outside, "write.txt");
+  const args = { source: `files.write(${JSON.stringify(target)}, "x")`, dryRun: true, idempotencyKey: "stored-before-107" };
+  const first = await call(client, args);
+  assert.ok(!first.isError, first.content.at(-1).text);
+  const file = path.join(dataDir, "runs", `${first.structuredContent.runId}.json`);
+  const stored = JSON.parse(await readFile(file, "utf8"));
+  Object.assign(stored, {
+    status: "denied",
+    error: { code: "OUTSIDE_ROOT_DENIED", message: "Outside-root access was denied by the operator." },
+    policyDecisionIds: ["old-decision"],
+    policyRequests: [{ operation: "write_file", paths: [target] }],
+    skippedFileWrites: [{ operation: "write_file", path: target, outsideRoot: true }],
+  });
+  await writeFile(file, JSON.stringify(stored));
+  const replay = await call(client, args);
+  assert.ok(!replay.isError, replay.content.at(-1).text);
+  assert.equal(replay.structuredContent.status, "denied");
+  assert.deepEqual(replay.structuredContent.policyDecisionIds, ["old-decision"]);
+  assert.doesNotMatch(replay.content.at(-1).text, /DENIED BY THE USER|WAITING FOR THE USER/);
 });
 
 test("a real run's receipt passes the client's output-schema check and carries no changedDocuments", async (t) => {

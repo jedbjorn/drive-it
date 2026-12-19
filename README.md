@@ -79,7 +79,7 @@ What the bridge lets a script do, and what it costs:
 3. Revit is paused while a bridge run is in progress, up to the run's time limit. A window says so and offers Stop.
 4. If a bridge run fails, is stopped or times out, its changes are rolled back. Changes before a save in the same run are kept.
 5. A successful run is one undo entry in Revit.
-6. File and system access is limited by rules that are a guardrail, not a guarantee. Run scripts from sources you trust.
+6. Scripts read and write any file you can. Other system access is limited by rules that are a guardrail, not a guarantee. Run scripts from sources you trust.
 7. Bridge scripts are written against one Revit version's API and may need changes for another.
 8. A long task runs as many scripts. The time limit applies to each one, Revit is free between them, and each is its own undo entry. The limit is set in the Drive-It window.
 

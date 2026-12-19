@@ -74,15 +74,8 @@ function discoveryGuidance(sessions, inventoryIncomplete) {
   return { guidance: `${gaps.join(" ")} If a gap affects the requested model, check what the user sees and recheck the existing instance. Never launch another Revit to get past a blocker.` };
 }
 
-// Plain instructions ahead of the JSON receipt, so a model resumes a pending run instead of
-// starting a new request with a new key.
+// Plain instructions ahead of the JSON receipt: how to recover from a lost connection, and what a dry run means.
 function statusGuidance(receipt) {
-  if (receipt.status === "pending") {
-    return `WAITING FOR THE USER: this run needs a one-time approval for ${receipt.policyRequests.map(request => `${request.operation} ${request.paths.join(", ")}`).join("; ")}. Ask the user to approve or deny it in the Drive-It window (Revit Add-Ins tab > Drive-It, or Start menu > Drive-It). After they approve, call execute_script again with idempotencyKey "${receipt.idempotencyKey}" and the same request to resume; a different key starts a new request that needs a new approval.\n`;
-  }
-  if (receipt.status === "denied") {
-    return "DENIED BY THE USER: do not retry this request; ask the user how they want to proceed.\n";
-  }
   const connectionFailed = receipt.error && (
     (receipt.workspaceRoot && receipt.session === null) || isSessionConnectionError(receipt.error)
   );
@@ -102,8 +95,11 @@ const VISUAL_QA_RULE = "After each modeling round and before reporting it comple
 // Element marks guidance, carried by the server instructions and the tool description.
 const MARKS_GUIDANCE = "Element marks are optional and need a scope: pass markCategories with the categories you are working on (up to five), or markElementIds with the ids a run affected, or both; leave both off for a clean visual check. Category names are API names as the legend returns them, such as OST_Walls or OST_Doors. Each numbered red circle maps through marks.legend to an elementId, API category, family, type, and the pixel bounds of the element's visible part. Marks are help, not a list of what exists: no mark, an empty legend, or not_visible does not mean the element is absent or hidden. In a plan, families drawn only as symbols, often doors and windows, usually get no mark; a section, elevation or 3D view may mark them. Marks cover part of the drawing, so judge the model from an unmarked capture and identify elements from a marked one. After a run, pass the affected element ids in markElementIds to see where they are; marks.notMarked gives a reason for each one without a mark. Mark numbers change between captures; carry the elementId forward. Perspective 3D views do not support marks; use an orthographic view. Receipts and structured checks remain the authority.";
 
+// Decision #107: standard mode has no approval step; these are the guardrails that remain.
+const STANDARD_MODE_RULE = "Guardrails: no run waits for a person. Scripts read and write any path the signed-in Windows user can, and the receipt records every file a run touched. Scripts may import only allowlisted Python modules, and starting processes or threads, installing packages and loading native code are refused. The bridge refuses the members listed under its guardrails. A run changes only its targets and the documents it opens or creates. With Require dry run on, a model change or file write needs a dry run of the same call first, and saves are left to the person.";
+
 // Spec #10 "Visibility": what Dev Mode's instructions say in place of the guardrail guidance.
-const DEV_MODE_RULE = "Dev Mode: an administrator installed Drive-It on a disposable test machine with every guardrail off. There are no refusals and no approvals: nothing waits for a person in the Drive-It window. Scripts run with the signed-in Windows user's full rights; they may import any installed module, install packages, start processes and threads, and read and write any path, and the bridge calls any Revit API member it reaches, including saving, synchronizing with central, printing and script-made transactions. Recovery is the machine's snapshot, not Drive-It, so take care with central models and files other people use. What remains are technical limits: the run's time limit, the rollback of a failed run, the handle cap, and no event or callback implementations.";
+const DEV_MODE_RULE = "Dev Mode: an administrator installed Drive-It on a disposable test machine with every guardrail off. There are no refusals, and nothing waits for a person in the Drive-It window. Scripts run with the signed-in Windows user's full rights; they may import any installed module, install packages, start processes and threads, and read and write any path, and the bridge calls any Revit API member it reaches, including saving, synchronizing with central, printing and script-made transactions. Recovery is the machine's snapshot, not Drive-It, so take care with central models and files other people use. What remains are technical limits: the run's time limit, the rollback of a failed run, the handle cap, and no event or callback implementations.";
 
 // Spec #15: the bridge's safety and ability trade-offs in one paragraph, then how to work with it.
 // Dev Mode leaves out the lines that describe a guardrail.
@@ -115,7 +111,7 @@ ${BRIDGE_GUIDANCE.filter(keep).map(line => `- ${line}`).join("\n")}`;
 
 /** The server instructions for an install mode, standard or dev. */
 export function serverInstructions(mode) {
-  const devRule = mode === DEV ? `\n\n${DEV_MODE_RULE}` : "";
+  const devRule = `\n\n${mode === DEV ? DEV_MODE_RULE : STANDARD_MODE_RULE}`;
   return `Drive It drives live Autodesk Revit ${REVIT_VERSION_NAMES} sessions. Call get_revit_session first to see running instances and use processId to address one. Model with execute_script and keep its receipts and checks as the authoritative record. ${DOCUMENTS_GUIDANCE} Call get_api_reference for the built-in primitives before writing raw batches. Visual self-QA every modeling turn: ${VISUAL_QA_RULE} ${MARKS_GUIDANCE}${devRule}
 
 Use existing sessions. If the target is unclear or unreachable, check what is open, clarify what the user sees, recheck and resume when resolved. Use details the user already gave. Never launch or suggest another Revit to get past a blocker, even when pressed. After useful checks with the user, pause only the unresolved action and continue independent work. Explain what would unblock it and offer an issue report for persistent technical problems.
@@ -213,13 +209,13 @@ export function createDriveItServer(options = {}) {
     description: "Run inline Python or an exact saved script revision in the Python worker. Its file and typed Revit effects are recorded in a durable receipt; the server instructions say which guardrails apply in this install. With dryRun the run is a rehearsal: Revit applies the changes, the receipt reports them with the dry run actions, warnings and images of the views named, then every change is rolled back and file writes are skipped. When get_revit_session reports requireDryRun, a run that changes a model or writes a file must first be dry-run with the same source and arguments (otherwise it fails with dry_run_required), and saves, save-as, delete-file and closing a changed document fail with not_allowed_while_dry_run_required: ask the user to save in Revit.",
     inputSchema: {
       processId: processId.optional().describe("Windows process ID of the selected Revit.exe; omit it to use the only running Revit"),
-      displayName: z.string().trim().min(1).max(200).describe("Required. One plain-language line, written for the user, saying what this run does to their files or model, e.g. \"Add Level 3 at 24 ft to the tower model\". Shown in the Drive-It operator window's run history and approval requests"),
+      displayName: z.string().trim().min(1).max(200).describe("Required. One plain-language line, written for the user, saying what this run does to their files or model, e.g. \"Add Level 3 at 24 ft to the tower model\". Shown in the Drive-It window's run history"),
       source: z.string().min(1).optional().describe("Inline Python source; mutually exclusive with script"),
       script: scriptReference.optional().describe("Saved script reference; mutually exclusive with source. An exact draft or active revision, or \"latest\" for the newest active revision. Retired revisions are rejected"),
       arguments: z.record(z.string(), z.unknown()).optional().describe("JSON arguments exposed to Python as args; saved scripts validate them against the revision's inputSchema and apply its defaults"),
       targets: z.array(z.string().min(1)).min(1).max(MAX_TARGETS).optional().describe(TARGETS_DESCRIPTION),
       document: document.optional().describe(DOCUMENT_DESCRIPTION),
-      idempotencyKey: z.string().min(1).max(200).optional().describe("Replay key; completed runs return their original receipt. To resume a run that returned status pending, call again with the same idempotencyKey and the same request; a new key starts a new request that needs a new approval"),
+      idempotencyKey: z.string().min(1).max(200).optional().describe("Replay key: a call with a key already used for the same request returns that run's receipt instead of running again"),
       timeoutMs: z.number().int().positive().max(600000).optional().describe("This run's time limit in ms, default 30000 (or the user's script time limit when that is lower). It may not exceed the script time limit the user sets in the Drive-It window (120 s unless changed, 10 to 600 s); a larger value is rejected with the limit. Run a long task as a chain of scripts, each within the limit"),
       dryRun: z.union([z.boolean(), z.object({
         views: z.array(z.union([z.string().regex(/^[1-9][0-9]{0,18}$/), z.number().int().positive().max(Number.MAX_SAFE_INTEGER)]))
@@ -279,8 +275,9 @@ export function createDriveItServer(options = {}) {
         severity: z.string(),
         elementIds: z.array(z.number().int()),
       }).passthrough()).optional().describe("Revit warnings raised while the run held Revit: description, severity, element ids"),
-      policyDecisionIds: z.array(z.string()),
-      policyRequests: z.array(z.unknown()),
+      // Only on receipts stored before decision #107 removed outside-root approvals; new receipts omit them.
+      policyDecisionIds: z.array(z.string()).optional(),
+      policyRequests: z.array(z.unknown()).optional(),
       result: z.unknown().nullable(),
       logs: z.string(),
       error: z.unknown().nullable(),
@@ -305,8 +302,9 @@ export function createDriveItServer(options = {}) {
         error: z.string().optional(),
         message: z.string().optional(),
       }).passthrough()).optional().describe("On a dry run: one entry per view exported in the would-be state, its PNG path, or the capture error code"),
-      skippedFileWrites: z.array(z.object({ operation: z.string(), path: z.string(), outsideRoot: z.boolean() })).optional()
-        .describe("On a dry run: each file write skipped, and whether the real run will need an outside-root decision for it"),
+      // outsideRoot only on receipts stored before decision #107.
+      skippedFileWrites: z.array(z.object({ operation: z.string(), path: z.string(), outsideRoot: z.boolean().optional() })).optional()
+        .describe("On a dry run: each file write skipped; the real run writes them"),
       notes: z.array(z.string()).optional().describe("On a dry run: what the receipt's ids and status mean after the rollback"),
       actions: z.array(z.record(z.string(), z.unknown())).optional()
         .describe("On a dry run that succeeded: per document, the elements it would create, modify (values before and after, moved) and delete, and those Revit touched"),
@@ -415,7 +413,7 @@ export function createDriveItServer(options = {}) {
   }, input => attempt(async () => toolResult(await scripts.get(input))));
 
   server.registerTool("promote_script", {
-    description: "Promote an exact draft revision to active using a checked successful real run of that exact revision in this workspace: status succeeded, not a dry run, at least one check, every check passed, matching code hash and document kind. No approval is required. Rejections leave the draft unchanged and list unmet conditions.",
+    description: "Promote an exact draft revision to active using a checked successful real run of that exact revision in this workspace: status succeeded, not a dry run, at least one check, every check passed, matching code hash and document kind. Rejections leave the draft unchanged and list unmet conditions.",
     inputSchema: {
       scriptId,
       revision: z.number().int().positive(),
@@ -432,7 +430,7 @@ export function createDriveItServer(options = {}) {
   }));
 
   server.registerTool("retire_script", {
-    description: "Soft-retire an exact draft or active revision. Source, metadata, and receipts are kept; the revision leaves default search and latest, and rejects new execution. No approval is required.",
+    description: "Soft-retire an exact draft or active revision. Source, metadata, and receipts are kept; the revision leaves default search and latest, and rejects new execution.",
     inputSchema: {
       scriptId,
       revision: z.number().int().positive(),

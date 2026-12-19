@@ -2,16 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { DecisionStore } from "./decisions.js";
 import { HistoryStore } from "./history.js";
 import { DEV, installMode } from "./mode.js";
 import { ScriptCatalog, validateArguments } from "./library.js";
-import { revitContentFolders } from "./content.js";
 import { executeBroker, openHold, readDocuments, readSession } from "./session.js";
 import { SettingsStore } from "./settings.js";
 import { defaultDataDir } from "./store.js";
 import { runWorker } from "./worker.js";
-import { canonicalPath, isOutsideRoot, WorkspacePolicy, WorkspaceStore } from "./workspace.js";
+import { canonicalPath, WorkspacePolicy, WorkspaceStore } from "./workspace.js";
 import { PIXEL_SIZE } from "./capture.js";
 
 function hash(source) {
@@ -61,11 +59,9 @@ export const DRY_RUN_NOTES = Object.freeze({
   failed: "This dry run failed; whatever it changed before failing was rolled back: nothing was kept and nothing was saved.",
   timedOut: "This dry run timed out; whatever it changed before timing out was rolled back: nothing was kept and nothing was saved.",
   stopped: "This dry run was stopped; whatever it changed before being stopped was rolled back: nothing was kept and nothing was saved.",
-  denied: "This dry run was denied; whatever it changed before being denied was rolled back: nothing was kept and nothing was saved.",
-  pending: "This dry run is pending; whatever it changed before pausing was rolled back: nothing was kept and nothing was saved.",
   ids: "Ids of elements and views this dry run created no longer exist: read them again after the real run. Elements it modified or deleted are in the model as they were, under the same ids.",
   realRun: "Running it for real is a second execution: call execute_script again with the same source or saved revision and the same arguments, without dryRun.",
-  skippedFileWrites: "File writes were skipped and are listed in skippedFileWrites; a file the script wrote earlier in the dry run was not there to read. The real run writes them, and asks about the paths outside the workspace root.",
+  skippedFileWrites: "File writes were skipped and are listed in skippedFileWrites; a file the script wrote earlier in the dry run was not there to read. The real run writes them.",
   devFiles: "Dev Mode: only files.* writes were skipped. Plain Python file I/O (open, os, pathlib) is not intercepted in Dev Mode and ran for real.",
   released: document => `Drive-It released your borrowed elements in ${document} after the dry run (Relinquish, elements only), so the preview leaves nothing locked against colleagues. Revit cannot release single elements, so this includes unmodified elements you had borrowed before the dry run; elements you changed and have not synchronized stay yours.`,
   notReleased: document => `Drive-It could not release the elements this dry run borrowed in ${document}; colleagues cannot edit them until you use Relinquish All Mine or Synchronize with Central in Revit.`,
@@ -78,8 +74,6 @@ export function dryRunOpening(receipt) {
   if (receipt.status === "succeeded") return DRY_RUN_NOTES.rolledBack;
   if (receipt.error?.code === "stopped_by_user") return DRY_RUN_NOTES.stopped;
   if (receipt.status === "timed_out") return DRY_RUN_NOTES.timedOut;
-  if (receipt.status === "denied") return DRY_RUN_NOTES.denied;
-  if (receipt.status === "pending") return DRY_RUN_NOTES.pending;
   return DRY_RUN_NOTES.failed;
 }
 
@@ -126,13 +120,12 @@ function append(target, values) {
 // or the run's commit, keeps them.
 const PROVISIONAL = ["changes", "affectedElements", "createdViews", "transactions"];
 
-// Bridge members that only read the file a path names, so Revit's installed content passes (decision #23).
-// A path given to any other member is checked as a write.
+// Bridge members that only read the file a path names; a path given to any other member is recorded as a write.
 const BRIDGE_READS = new Set(["LoadFamily", "LoadFamilySymbol"]);
 // Document members that save to a path (Guardrails.CommitPoints): with Require dry run on, never the agent's, in any run.
 const BRIDGE_SAVES = new Set(["SaveAs", "SaveAsCloud"]);
 
-// A string argument that is an absolute file path goes through the outside-root policy (spec #15 "Guardrails").
+// A string argument that is an absolute file path is canonicalized, and a write to it is skipped in a dry run.
 function isAbsoluteFilePath(value) {
   return typeof value === "string" && !/[\r\n]/.test(value)
     && path.isAbsolute(value) && /[^\\/]/.test(value);
@@ -144,7 +137,7 @@ function bridgePaths(value, found = []) {
   return found;
 }
 
-// Replaces each checked path with its canonical form, so Revit gets the path the policy decided on.
+// Replaces each checked path with its canonical form, so Revit gets the path the receipt names.
 function withCanonicalPaths(value, canonical) {
   if (isAbsoluteFilePath(value)) return canonical.get(value);
   return Array.isArray(value) ? value.map(item => withCanonicalPaths(item, canonical)) : value;
@@ -156,20 +149,18 @@ function transactionLine(transaction) {
 }
 
 export class Runtime {
-  constructor({ dataDir = defaultDataDir(), pythonPath, brokerExecutor = executeBroker, holdOpener = openHold, sessionReader = readSession, documentReader = readDocuments, workerRunner = runWorker, scriptResolver, scripts, contentFolders = revitContentFolders, modeResolver = installMode, references = null } = {}) {
+  constructor({ dataDir = defaultDataDir(), pythonPath, brokerExecutor = executeBroker, holdOpener = openHold, sessionReader = readSession, documentReader = readDocuments, workerRunner = runWorker, scriptResolver, scripts, modeResolver = installMode, references = null } = {}) {
     this.workspace = new WorkspaceStore(dataDir);
-    this.decisions = new DecisionStore(dataDir);
     this.history = new HistoryStore(dataDir);
     this.settings = new SettingsStore(dataDir);
     this.modeResolver = modeResolver;
-    this.policy = new WorkspacePolicy(this.decisions, modeResolver);
+    this.policy = new WorkspacePolicy();
     this.pythonPath = pythonPath;
     this.brokerExecutor = brokerExecutor;
     this.holdOpener = holdOpener;
     this.sessionReader = sessionReader;
     this.documentReader = documentReader;
     this.workerRunner = workerRunner;
-    this.contentFolders = contentFolders;
     // Spec #13 D12: one file per dry run a real run has taken, created exclusively, so one dry run allows one real run.
     this.rehearsals = path.join(dataDir, "rehearsals");
     this.scripts = scripts || new ScriptCatalog({ workspace: this.workspace, history: this.history });
@@ -218,6 +209,7 @@ export class Runtime {
       error.code = "IDEMPOTENCY_CONFLICT";
       throw error;
     }
+    // A pending receipt (stored before decision #107) runs again under its key; any other replays.
     if (previous && previous.status !== "pending") return previous;
     // The Script time limit bounds the run: every use of input.timeoutMs below sees the resolved value.
     input = { ...input, timeoutMs: await this.settings.runTimeoutMs(input.timeoutMs) };
@@ -267,8 +259,6 @@ export class Runtime {
       createdViews: [],
       checks: [],
       held: null,
-      policyDecisionIds: [],
-      policyRequests: [],
       result: null,
       logs: "",
       error: null,
@@ -276,8 +266,6 @@ export class Runtime {
       completedAt: null,
     };
     const context = {
-      decisionIds: new Set(),
-      policyRequests: [],
       changes: receipt.changes,
       affectedFiles: receipt.affectedFiles,
       affectedElements: receipt.affectedElements,
@@ -294,7 +282,6 @@ export class Runtime {
       heldAt: null,
       heldCalls: 0,
       uncommitted: null,
-      workerStatus: null,
       dryRun,
       skippedFileWrites: [],
       targets: [],
@@ -339,7 +326,6 @@ export class Runtime {
           workspaceRoot: receipt.workspaceRoot,
         })),
       });
-      context.workerStatus = workerReceipt.status;
       Object.assign(receipt, {
         status: workerReceipt.status,
         result: workerReceipt.result ?? null,
@@ -347,10 +333,9 @@ export class Runtime {
         error: workerReceipt.error || null,
       });
       // A dry run never reads partially_applied: nothing it did is kept.
-      if (["failed", "denied"].includes(receipt.status) && receipt.changes.length > 0 && !dryRun) {
+      if (receipt.status === "failed" && receipt.changes.length > 0 && !dryRun) {
         receipt.status = "partially_applied";
       }
-      if (workerReceipt.policy) this.recordPolicy(receipt, context, workerReceipt.policy);
     } catch (error) {
       receipt.status = error.code === "RUN_TIMEOUT" ? "timed_out" : "failed";
       receipt.error = { code: error.code || "EXECUTION_FAILED", message: error.message };
@@ -369,9 +354,7 @@ export class Runtime {
     if (dryRun) this.completeDryRun(receipt, context);
     else receipt.rehearsedBy ??= null;
 
-    receipt.policyDecisionIds = [...context.decisionIds];
-    receipt.policyRequests = context.policyRequests;
-    if (receipt.status !== "pending") receipt.completedAt = new Date().toISOString();
+    receipt.completedAt = new Date().toISOString();
     await this.history.save(receipt);
     return receipt;
   }
@@ -437,21 +420,6 @@ export class Runtime {
     return null;
   }
 
-  readableRoots(context) {
-    return this.contentFolders(context.receipt.session?.version);
-  }
-
-  recordPolicy(receipt, context, detail) {
-    // A pending decision is reported twice, when it is made and again in the worker's receipt; record it once.
-    const known = detail.decisionId && context.decisionIds.has(detail.decisionId);
-    if (detail.decisionId) context.decisionIds.add(detail.decisionId);
-    if (detail.policyRequests && !known) {
-      context.policyRequests.push(...detail.policyRequests);
-      receipt.policyRequests = context.policyRequests;
-    }
-    receipt.policyDecisionIds = [...context.decisionIds];
-  }
-
   async handleWorkerRequest(method, params, context) {
     if (method === "effect.record") {
       const effect = { operation: params.operation, paths: params.paths };
@@ -464,9 +432,7 @@ export class Runtime {
       return { recorded: true };
     }
     if (method === "workspace.authorize") {
-      const result = await this.policy.authorize(context.runId, [{ operation: params.operation, paths: params.paths }], context.workspaceRoot, context.receipt.displayName, this.readableRoots(context));
-      this.recordPolicy(context.receipt, context, result);
-      return result;
+      return this.policy.authorize([{ operation: params.operation, paths: params.paths }], context.workspaceRoot);
     }
     if (method === "file.skip") return this.skipFileWrite(params, context);
     if (method === "bridge.call") return this.bridgeCall(params, context);
@@ -508,25 +474,6 @@ export class Runtime {
         connectWaitMs: Math.max(0, context.deadline - Date.now()),
       });
     let response = await execute(envelope);
-    if (response.status === "policy_required") {
-      this.observeBroker(response, context);
-      const decision = await this.policy.authorize(context.runId, response.policyRequests || [], context.workspaceRoot, context.receipt.displayName, this.readableRoots(context));
-      this.recordPolicy(context.receipt, context, decision);
-      if (decision.status === "approved" || decision.grants?.length) {
-        const approvedEnvelope = {
-          ...envelope,
-          outsideRootApproval: { decisionId: decision.decisionId || "revit-content", grants: decision.grants },
-        };
-        response = await execute(approvedEnvelope);
-      } else {
-        response = {
-          ...response,
-          status: decision.status,
-          decisionId: decision.decisionId,
-          policyRequests: decision.policyRequests,
-        };
-      }
-    }
     this.observeBroker(response, context);
     if (response.commitPoints !== undefined || response.effectDocuments !== undefined) {
       response = { ...response };
@@ -536,16 +483,12 @@ export class Runtime {
     return response;
   }
 
-  // Spec #13 D4: a dry run's workspace file write is skipped and listed, with no outside-root decision.
+  // Spec #13 D4: a dry run's file write is skipped and listed.
   async skipFileWrite(params, context) {
     if (!context.dryRun) throw new Error("Only a dry run skips file writes.");
     for (const target of params.paths) {
       const canonical = await canonicalPath(target);
-      context.skippedFileWrites.push({
-        operation: params.operation,
-        path: canonical,
-        outsideRoot: isOutsideRoot(params.operation, canonical, context.workspaceRoot),
-      });
+      context.skippedFileWrites.push({ operation: params.operation, path: canonical });
     }
     return { skipped: true };
   }
@@ -559,12 +502,12 @@ export class Runtime {
         uniqueId: call.document.uniqueId || null,
       };
     }
-    // Checked before Revit is held: no decision is awaited while Revit is paused.
+    // Checked before Revit is held.
     const paths = [...bridgePaths(call.args), ...bridgePaths(call.value)];
     if (paths.length) {
       const operation = BRIDGE_READS.has(call.member) ? "read_file" : "write_file";
       // Spec #13 D4: a dry run never lets a bridge call write a file (an export, say). The paths are listed as
-      // skipped writes, no decision is asked, and the call is refused before it reaches Revit.
+      // skipped writes, and the call is refused before it reaches Revit.
       if (context.dryRun && operation === "write_file") {
         await this.skipFileWrite({ operation, paths }, context);
         return {
@@ -590,10 +533,8 @@ export class Runtime {
           error: { code: "dry_run_required", message: REQUIRE_DRY_RUN_MESSAGES.fileWrite(`${call.member}, which would write ${paths.join(", ")},`) },
         };
       }
-      const decision = await this.policy.authorize(context.runId, [{ operation, paths }], context.workspaceRoot, context.receipt.displayName, this.readableRoots(context));
-      this.recordPolicy(context.receipt, context, decision);
-      if (decision.status === "pending" || decision.status === "denied") return decision;
-      const canonical = new Map(paths.map((original, index) => [original, decision.requests[0].paths[index]]));
+      const canonicalized = await this.policy.authorize([{ operation, paths }], context.workspaceRoot);
+      const canonical = new Map(paths.map((original, index) => [original, canonicalized.requests[0].paths[index]]));
       if (call.args) call.args = withCanonicalPaths(call.args, canonical);
       if ("value" in call) call.value = withCanonicalPaths(call.value, canonical);
     }
@@ -709,7 +650,7 @@ export class Runtime {
       if (receipt.status === "succeeded" || !summary) this.holdEndedEarly(receipt, context, summary);
       // Effects the rollback removed no longer make the run partial; nothing else changes the status rule.
       if (receipt.status === "partially_applied" && receipt.changes.length === 0) {
-        receipt.status = context.workerStatus === "denied" ? "denied" : "failed";
+        receipt.status = "failed";
       }
     }
     if (failedDocuments.length) this.documentsFailed(receipt, failedDocuments);
