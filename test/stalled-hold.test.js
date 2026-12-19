@@ -13,7 +13,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createDriveItServer } from "../server/app.js";
 import { DRY_RUN_NOTES, HOLD_UNANSWERED_MESSAGES, Runtime } from "../server/runtime.js";
-import { openHold, REVIT_DIALOG_HINT } from "../server/session.js";
+import { HOLD_NOT_BEGUN_MESSAGE, openHold, REVIT_DIALOG_HINT } from "../server/session.js";
 
 const PROCESS_ID = 4584;
 const MARGIN_MS = 300;
@@ -200,4 +200,54 @@ test("a hold that ends within the margin keeps the add-in's answer", async (t) =
   assert.equal(receipt.status, "timed_out");
   assert.deepEqual(receipt.error, { code: "RUN_TIMEOUT", message: "Script exceeded 1000 ms and was stopped." });
   assert.deepEqual(addIn.requests.map(request => request.type), ["hold.begin", "bridge.call", "hold.end"]);
+});
+
+test("a Revit that never acknowledges hold.begin (a dialog already open) ends the run timed out with the hint once", async (t) => {
+  const addIn = fakeAddIn({ begin: "never" });
+  const runtime = await fixture(t, addIn);
+  const execute = await mcp(t, runtime);
+  const started = performance.now();
+  const result = await execute({ displayName: "Read the title", timeoutMs: 1000, source: "doc = revit.document()\nresult = 1" });
+  assert.ok(performance.now() - started < 1000 + 1500, "the run's own time bounds the wait for hold.begin");
+  const receipt = result.structuredContent;
+  assert.equal(receipt.status, "timed_out");
+  assert.equal(receipt.error.code, "RUN_TIMEOUT");
+  // Whichever timer fires first, the hold's or the worker's, the stall is the error and the hint is said once.
+  assert.equal(receipt.error.message, HOLD_NOT_BEGUN_MESSAGE);
+  assert.doesNotMatch(receipt.error.message, /could not be held for this run:/);
+  assert.equal(receipt.held, null);
+  assert.equal(receipt.result, null);
+  hintedOnce(result);
+  assert.deepEqual(addIn.requests.map(request => request.type), ["hold.begin"]);
+  assert.ok(addIn.pipes[0].destroyed);
+});
+
+test("a connection the add-in closes before the hold begins stays HOLD_LOST, without the hint", async (t) => {
+  const addIn = fakeAddIn({ begin: "close" });
+  const runtime = await fixture(t, addIn);
+  const execute = await mcp(t, runtime);
+  const result = await execute({ displayName: "Read the title", timeoutMs: 5000, source: "doc = revit.document()" });
+  const receipt = result.structuredContent;
+  assert.equal(receipt.status, "failed");
+  assert.deepEqual(receipt.error, { code: "HOLD_LOST", message: "Revit could not be held for this run: Revit closed the connection before the hold began." });
+  const text = result.content.at(-1).text;
+  assert.match(text, /^Call get_revit_session again.*Check the prior run's outcome/);
+  assert.doesNotMatch(text, new RegExp(REVIT_DIALOG_HINT.replace(/[.?]/g, "\\$&")));
+});
+
+test("the stall stays the error when the worker's timeout fires before the hold's, with the worker's error as its cause", async (t) => {
+  const addIn = fakeAddIn({ begin: "never" });
+  // The hold waits a little longer than the run, so the worker stops the script first.
+  const runtime = await fixture(t, addIn, {
+    holdOpener: (processId, hold) => openHold(processId, { ...hold, timeLimitMs: hold.timeLimitMs + 400, connector: addIn.connector }),
+  });
+  const execute = await mcp(t, runtime);
+  const result = await execute({ displayName: "Read the title", timeoutMs: 1000, source: "doc = revit.document()" });
+  const receipt = result.structuredContent;
+  assert.equal(receipt.status, "timed_out");
+  assert.deepEqual(receipt.error, {
+    code: "RUN_TIMEOUT", message: HOLD_NOT_BEGUN_MESSAGE,
+    cause: { code: "RUN_TIMEOUT", message: "Script exceeded 1000 ms and was stopped." },
+  });
+  hintedOnce(result);
 });

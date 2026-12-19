@@ -5,7 +5,7 @@ import path from "node:path";
 import { HistoryStore } from "./history.js";
 import { DEV, installMode } from "./mode.js";
 import { ScriptCatalog, validateArguments } from "./library.js";
-import { executeBroker, openHold, readDocuments, readSession } from "./session.js";
+import { executeBroker, isRevitStall, openHold, readDocuments, readSession } from "./session.js";
 import { SettingsStore } from "./settings.js";
 import { defaultDataDir } from "./store.js";
 import { runWorker } from "./worker.js";
@@ -157,6 +157,13 @@ function bridgePaths(value, found = []) {
 function withCanonicalPaths(value, canonical) {
   if (isAbsoluteFilePath(value)) return canonical.get(value);
   return Array.isArray(value) ? value.map(item => withCanonicalPaths(item, canonical)) : value;
+}
+
+// The bridge response for a hold that could not open. Revit not acknowledging hold.begin in the run's time is a stall
+// (decision #110): its RUN_TIMEOUT keeps its own words, which isRevitStall matches, and times the run out.
+function holdFailure(error, run) {
+  if (error.code === "RUN_TIMEOUT") return { status: "timed_out", error: { code: error.code, message: error.message } };
+  return { status: "failed", error: { code: error.code || "HOLD_FAILED", message: `Revit could not be held for ${run}: ${error.message}` } };
 }
 
 function transactionLine(transaction) {
@@ -480,7 +487,7 @@ export class Runtime {
       try {
         await this.ensureHold(context);
       } catch (error) {
-        return { status: "failed", error: { code: error.code || "HOLD_FAILED", message: `Revit could not be held for this dry run: ${error.message}` } };
+        return holdFailure(error, "this dry run");
       }
     }
     // Once a run holds Revit, its built-in operations go through the hold and join its transaction groups.
@@ -559,7 +566,7 @@ export class Runtime {
     try {
       hold = await this.ensureHold(context);
     } catch (error) {
-      return { status: "failed", error: { code: error.code || "HOLD_FAILED", message: `Revit could not be held for this run: ${error.message}` } };
+      return holdFailure(error, "this run");
     }
     context.heldCalls += 1;
     const response = await hold.send({ type: "bridge.call", call });
@@ -631,7 +638,13 @@ export class Runtime {
     let hold;
     try {
       hold = await context.holdPromise;
-    } catch {
+    } catch (error) {
+      // Revit never acknowledged hold.begin in the run's time. The worker's own timeout may have stopped the script
+      // first; the stall is still why the run ended, so the receipt says so (with the worker's error as its cause).
+      if (isRevitStall(error) && !isRevitStall(receipt.error)) {
+        receipt.status = "timed_out";
+        receipt.error = { code: error.code, message: error.message, ...(receipt.error ? { cause: receipt.error } : {}) };
+      }
       return;
     }
     let summary = null;

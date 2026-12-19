@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { revitContent } from "../server/content.js";
 import { EventEmitter } from "node:events";
-import { isRevitStall, isSessionConnectionError, openPipe, REVIT_DIALOG_HINT, SESSION_RECOVERY, sessionRecovery } from "../server/session.js";
+import { HOLD_NOT_BEGUN_MESSAGE, isRevitStall, isSessionConnectionError, openPipe, REVIT_DIALOG_HINT, SESSION_RECOVERY, sessionRecovery } from "../server/session.js";
 import { HOLD_UNANSWERED_MESSAGES } from "../server/runtime.js";
 
 test("Revit's installed templates, family template folders, and libraries are listed for the session's version", async (t) => {
@@ -120,9 +120,11 @@ test("only a Revit that did not answer gets the dialog hint", () => {
     { code: "ETIMEDOUT", message: String.raw`connect ETIMEDOUT \\.\pipe\drive-it-4584` },
     error(String.raw`Revit could not be held for this run: connect ETIMEDOUT \\.\pipe\drive-it-4584`, "ETIMEDOUT"),
     { code: "SCRIPT_FAILED", message: String.raw`connect ETIMEDOUT \\.\pipe\drive-it-4584` },
-    // The server stopped waiting for a hold to end (runtime.js HOLD_UNANSWERED_MESSAGES).
+    // The server stopped waiting for a hold to end (runtime.js HOLD_UNANSWERED_MESSAGES), or for it to begin.
     error(HOLD_UNANSWERED_MESSAGES.commit, "RUN_TIMEOUT"),
     error(HOLD_UNANSWERED_MESSAGES.rollback, "RUN_TIMEOUT"),
+    error(HOLD_NOT_BEGUN_MESSAGE, "RUN_TIMEOUT"),
+    { code: "RUN_TIMEOUT", message: HOLD_NOT_BEGUN_MESSAGE, cause: { code: "RUN_TIMEOUT", message: "Script exceeded 1000 ms and was stopped." } },
   ];
   for (const stall of stalls) {
     assert.ok(isRevitStall(stall), stall.message);
@@ -132,6 +134,7 @@ test("only a Revit that did not answer gets the dialog hint", () => {
   const others = [
     null,
     error("connect ENOENT", "ENOENT"),
+    error("Revit could not be held for this run: Revit closed the connection before the hold began.", "HOLD_LOST"),
     error(String.raw`connect ENOENT \\.\pipe\drive-it-4584`, "ENOENT"),
     error(String.raw`connect ECONNREFUSED \\.\pipe\drive-it-4584`, "ECONNREFUSED"),
     { code: "SCRIPT_FAILED", message: "connect ETIMEDOUT to the license server" },

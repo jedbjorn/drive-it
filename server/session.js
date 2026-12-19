@@ -456,6 +456,9 @@ export async function readHoldResult(processId, runId, { timeoutMs = 4000, conne
   }
 }
 
+// openHold's error when Revit does not acknowledge hold.begin within the run's time; isRevitStall matches it.
+export const HOLD_NOT_BEGUN_MESSAGE = "Revit did not answer within the run's time limit, so the run could not be held and its Revit call did not run.";
+
 // A run's hold: one pipe connection kept from the run's first bridge call to its end. While it is open the
 // add-in serves nothing else, so other clients wait (EBUSY) as they wait behind any Revit work.
 export async function openHold(processId, { runId, displayName, timeLimitMs, dryRun = false, requireDryRun = null, targets = [], waitMs = timeLimitMs, resultReader = readHoldResult, connector } = {}) {
@@ -465,11 +468,19 @@ export async function openHold(processId, { runId, displayName, timeLimitMs, dry
   const pipe = await openPipe(processId, { waitMs, connector });
   pipe.setEncoding("utf8");
   const lines = lineReader(pipe, 10 * 1024 * 1024);
-  // Revit may be busy before it can enter the hold; the run's own time bounds the wait.
-  const timer = setTimeout(() => pipe.destroy(), Math.max(1, timeLimitMs));
+  // Revit may be busy before it can enter the hold; the run's own time bounds the wait. The timer expiring (Revit's
+  // thread never acknowledged hold.begin, a dialog open before the run, say) is a stall; the add-in closing is not.
+  let expired = false;
+  const timer = setTimeout(() => {
+    expired = true;
+    pipe.destroy();
+  }, Math.max(1, timeLimitMs));
+  const closedBeforeHeld = () => expired
+    ? holdError("RUN_TIMEOUT", HOLD_NOT_BEGUN_MESSAGE)
+    : holdError("HOLD_LOST", "Revit closed the connection before the hold began.");
   try {
     const session = await lines.next();
-    if (session === null) throw holdError("HOLD_LOST", "Revit closed the connection before the hold began.");
+    if (session === null) throw closedBeforeHeld();
     validateSession(JSON.parse(session), processId);
     // A dry run's hold says so, for the status window and its refusals (spec #13 "How It Works"). Only a dry run
     // sends the flag: an add-in from before dry runs refuses a hold with a member it does not know, so a real run's
@@ -480,7 +491,7 @@ export async function openHold(processId, { runId, displayName, timeLimitMs, dry
     const hold = { displayName: displayName ?? null, timeLimitMs, ...(dryRun ? { dryRun: true } : {}), ...(requireDryRun ? { requireDryRun } : {}), targets };
     pipe.write(`${JSON.stringify({ id: runId, type: "hold.begin", hold })}\n`);
     const reply = await lines.next();
-    if (reply === null) throw holdError("HOLD_LOST", "Revit closed the connection before the hold began.");
+    if (reply === null) throw closedBeforeHeld();
     const begun = JSON.parse(reply);
     if (begun.status !== "held") throw holdError(begun.error?.code || "HOLD_REFUSED", begun.error?.message || "Revit did not hold the run.");
     return new HoldConnection({ pipe, lines, processId, runId, begun: begun.hold, resultReader });
