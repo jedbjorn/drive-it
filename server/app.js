@@ -149,7 +149,7 @@ export function createDriveItServer(options = {}) {
   runtime.references ??= references;
 
   server.registerTool("get_revit_session", {
-    description: `Call this first to see running Revit instances. Compare document titles and paths with the request before asking about an ambiguity. Pass processId to address one instance. A single connected instance or explicit PID returns full details, including workspaceRoot (null until selected in the Drive-It window), installed templates and folders, mode, requireDryRun, ${OPEN_DOCUMENTS_DESCRIPTION}. Use the document IDs with the PID that reported them.`,
+    description: `Call this first to see running Revit instances. Compare document titles and paths with the request before asking about an ambiguity. Pass processId to address one instance. A single connected instance or explicit PID returns full details, including workspaceRoot (null until selected in the Drive-It window), installed templates and folders, mode, requireDryRun, autoDismissDialogs, ${OPEN_DOCUMENTS_DESCRIPTION}. Use the document IDs with the PID that reported them.`,
     inputSchema: { processId: processId.optional().describe("Windows process ID of Revit.exe. Omit it to discover running instances.") },
     outputSchema: {
       sessions: z.array(sessionRow).min(1).optional().describe("Present when several instances were found or the only instance did not return a greeting"),
@@ -162,6 +162,7 @@ export function createDriveItServer(options = {}) {
       workspaceRoot: z.string().nullable().optional(),
       mode: z.enum([STANDARD, DEV]).optional(),
       requireDryRun: z.boolean().optional().describe("The user's Require dry run setting, read now: when true, dry-run every change first and never save"),
+      autoDismissDialogs: z.boolean().optional().describe("The user's Auto-dismiss Revit dialogs setting, read now: when true, Revit dialogs met while Drive-It serves a request are answered OK, else Cancel, and listed on the receipt's dialogs. Only the user changes it, in the Drive-It window"),
       content: z.object({
         projectTemplates: stringList,
         familyTemplateFolders: stringList,
@@ -201,6 +202,7 @@ export function createDriveItServer(options = {}) {
       });
       return toolResult({
         ...info, workspaceRoot, mode: await modeResolver(), requireDryRun: await runtime.settings.requireDryRun(),
+        autoDismissDialogs: await runtime.settings.autoDismissDialogs(),
         content: await contentReader(info.version), openDocuments, ...(inventoryIncomplete && { inventoryIncomplete }),
         ...discoveryGuidance([{ status: "connected", openDocuments }], inventoryIncomplete),
       });
@@ -314,6 +316,13 @@ export function createDriveItServer(options = {}) {
         .describe("On a dry run that succeeded: per document, the elements it would create, modify (values before and after, moved) and delete, and those Revit touched"),
       worksharing: z.array(z.record(z.string(), z.unknown())).optional()
         .describe("On a dry run that changed a workshared document: whether borrowed elements were released, the error when not, and the ids the dry run borrowed"),
+      // Spec #33: present only when the add-in met a Revit dialog while serving this run.
+      dialogs: z.array(z.object({
+        dialogId: z.string(),
+        message: z.string().nullable(),
+        answer: z.enum(["ok", "cancel", "left_for_user"]),
+      }).passthrough()).optional()
+        .describe("Revit dialogs shown while Drive-It served this run, with Auto-dismiss Revit dialogs on: each one's id, its text when Revit gave it, and the answer (ok, cancel, or left_for_user when neither cleared it)"),
     },
   }, async input => {
     try {

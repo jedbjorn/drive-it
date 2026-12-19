@@ -285,6 +285,8 @@ export class Runtime {
       dryRun,
       skippedFileWrites: [],
       targets: [],
+      // Spec #33: Revit dialogs the add-in met while serving this run (Auto-dismiss Revit dialogs), in order.
+      dialogs: [],
     };
     let temporary;
 
@@ -351,6 +353,7 @@ export class Runtime {
       await this.ensureHold(context).catch(() => {});
     }
     if (context.holdPromise) await this.endHold(receipt, context);
+    if (context.dialogs.length) receipt.dialogs = context.dialogs;
     if (dryRun) this.completeDryRun(receipt, context);
     else receipt.rehearsedBy ??= null;
 
@@ -381,6 +384,7 @@ export class Runtime {
       if (Date.now() < context.deadline) throw error;
       response = { status: "busy" };
     }
+    append(context.dialogs, response.dialogs);
     if (response.status === "busy") {
       const error = new Error(`Revit did not answer within the run's time limit, so its targets could not be checked and no line of the script ran.`);
       error.code = "RUN_TIMEOUT";
@@ -635,6 +639,7 @@ export class Runtime {
     }
     receipt.held = { ms: summary?.ms ?? Date.now() - context.heldAt, calls: summary?.calls ?? context.heldCalls };
     receipt.warnings = summary?.warnings ?? [];
+    append(context.dialogs, summary?.dialogs);
 
     const failedDocuments = (summary?.documents || []).filter(document => document.state.endsWith("_failed"));
     if (dry) {
@@ -796,6 +801,7 @@ export class Runtime {
     append(context.createdViews, response.createdViews);
     if (context.transactions) append(context.transactions, response.transactions);
     append(context.checks, response.checks);
+    append(context.dialogs, response.dialogs);
     if (response.document) context.receipt.document = documentWithKind(response.document);
   }
 }
