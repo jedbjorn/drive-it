@@ -6,6 +6,7 @@ import test from "node:test";
 import { revitContent } from "../server/content.js";
 import { EventEmitter } from "node:events";
 import { isRevitStall, isSessionConnectionError, openPipe, REVIT_DIALOG_HINT, SESSION_RECOVERY, sessionRecovery } from "../server/session.js";
+import { HOLD_UNANSWERED_MESSAGES } from "../server/runtime.js";
 
 test("Revit's installed templates, family template folders, and libraries are listed for the session's version", async (t) => {
   const programData = await mkdtemp(path.join(tmpdir(), "drive-it-content-"));
@@ -119,8 +120,9 @@ test("only a Revit that did not answer gets the dialog hint", () => {
     { code: "ETIMEDOUT", message: String.raw`connect ETIMEDOUT \\.\pipe\drive-it-4584` },
     error(String.raw`Revit could not be held for this run: connect ETIMEDOUT \\.\pipe\drive-it-4584`, "ETIMEDOUT"),
     { code: "SCRIPT_FAILED", message: String.raw`connect ETIMEDOUT \\.\pipe\drive-it-4584` },
-    // The server stopped waiting for a hold to end (runtime.js HOLD_UNANSWERED_MESSAGE).
-    error("Revit did not answer within the run's time limit, so what it kept of this run could not be checked.", "RUN_TIMEOUT"),
+    // The server stopped waiting for a hold to end (runtime.js HOLD_UNANSWERED_MESSAGES).
+    error(HOLD_UNANSWERED_MESSAGES.commit, "RUN_TIMEOUT"),
+    error(HOLD_UNANSWERED_MESSAGES.rollback, "RUN_TIMEOUT"),
   ];
   for (const stall of stalls) {
     assert.ok(isRevitStall(stall), stall.message);

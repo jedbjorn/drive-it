@@ -1,26 +1,39 @@
-// Spec #33 B1 (decision #110): a run whose Revit call is stuck behind a modal Revit dialog still returns. The add-in
-// checks its hold deadline only between calls on Revit's thread, so here the add-in is a pipe that holds the run and
-// then never answers again: the server ends the run on its own deadline plus a margin, with the dialog hint.
+// Spec #33 B1 (decision #110): a run whose Revit is stuck (a modal Revit dialog) still returns, with the dialog hint,
+// and its receipt claims no more than the server knows. The add-in checks its hold deadline only between calls on
+// Revit's thread, so here the add-in is a pipe that stops answering at a chosen point: before hold.begin, inside a
+// call, or while it finalizes the end. The server ends the run on its own deadline plus a margin.
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Duplex } from "node:stream";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createDriveItServer } from "../server/app.js";
-import { HOLD_UNANSWERED_MESSAGE, Runtime } from "../server/runtime.js";
+import { DRY_RUN_NOTES, HOLD_UNANSWERED_MESSAGES, Runtime } from "../server/runtime.js";
 import { openHold, REVIT_DIALOG_HINT } from "../server/session.js";
 
 const PROCESS_ID = 4584;
+const MARGIN_MS = 300;
+const LEVEL = "Created level 'L2' (100).";
 
-// The add-in's pipe for one hold: it greets, holds the run, and then (Revit's thread inside a dialog) reads every
-// request without answering. answerEnd lets hold.end through, for the run whose Revit is free.
-function stuckAddIn({ answerEnd = false } = {}) {
-  const addIn = { requests: [], pipes: [] };
+/**
+ * The add-in's pipe. It always greets (the greeting comes off the pipe thread). Then:
+ * begin "held" acknowledges hold.begin, "never" leaves it unanswered (Revit's thread already in a dialog), "close"
+ * closes the connection (the add-in refusing or Revit closing);
+ * calls "answer" answers bridge and model calls (a level created), "never" leaves them unanswered (a call stuck in a
+ * dialog), or a number answers them after that many ms with a failure;
+ * endAfterMs answers hold.end after that many ms (null: never), committed or rolled back as asked.
+ */
+function fakeAddIn({ begin = "held", calls = "never", endAfterMs = null } = {}) {
+  const addIn = { requests: [], pipes: [], ended: [] };
   addIn.connector = name => {
     assert.equal(name, String.raw`\\.\pipe\drive-it-${PROCESS_ID}`);
+    const reply = (pipe, value, after = 0) => setTimeout(() => {
+      if (!pipe.destroyed) pipe.push(`${JSON.stringify(value)}\n`);
+    }, after);
     const pipe = new Duplex({
       read() {},
       write(chunk, encoding, done) {
@@ -28,9 +41,23 @@ function stuckAddIn({ answerEnd = false } = {}) {
           const request = JSON.parse(line);
           addIn.requests.push(request);
           if (request.type === "hold.begin") {
-            this.push(`${JSON.stringify({ id: request.id, type: "hold.begin", status: "held", hold: { startedAt: new Date().toISOString() } })}\n`);
-          } else if (request.type === "hold.end" && answerEnd) {
-            this.push(`${JSON.stringify({ id: request.id, type: "hold.end", status: "ended", hold: { outcome: "rolled_back", ms: 1, calls: 1, warnings: [], documents: [] } })}\n`);
+            if (begin === "held") reply(this, { id: request.id, type: "hold.begin", status: "held", hold: { startedAt: new Date().toISOString() } });
+            else if (begin === "close") setImmediate(() => this.destroy());
+          } else if (request.type === "hold.end") {
+            if (endAfterMs === null) continue;
+            const outcome = request.end.outcome === "commit" ? "committed" : "rolled_back";
+            // The add-in finishes whatever the server decided meanwhile: a late commit still commits.
+            setTimeout(() => addIn.ended.push(outcome), endAfterMs);
+            reply(this, { id: request.id, type: "hold.end", status: "ended", hold: { outcome, ms: 1, calls: 2, warnings: [], documents: [] } }, endAfterMs);
+          } else if (typeof calls === "number") {
+            reply(this, { id: request.id, type: request.type, status: "failed", error: { code: "busy", message: "late" } }, calls);
+          } else if (calls === "answer" && request.type === "bridge.call") {
+            reply(this, { id: request.id, type: "bridge.call", status: "succeeded", value: null });
+          } else if (calls === "answer" && request.type === "model.execute") {
+            reply(this, {
+              id: request.id, type: "model.execute", status: "succeeded", changes: [LEVEL], affectedFiles: [], affectedElements: [100],
+              checks: [], results: [null], effectDocuments: [{ document: "d1", changes: 1, affectedElements: 1, createdViews: 0 }],
+            });
           }
         }
         done();
@@ -60,92 +87,117 @@ async function fixture(t, addIn, options = {}) {
       connector: addIn.connector,
       resultReader: async () => { throw new Error("The ended hold's result is not read after the server stops waiting."); },
     }),
-    holdEndMarginMs: 300,
+    holdEndMarginMs: MARGIN_MS,
     ...options,
   });
   await runtime.workspace.setRoot(root);
   return runtime;
 }
 
-test("a run whose bridge call never answers returns on the server's own deadline, timed out, with the dialog hint once", async (t) => {
-  const addIn = stuckAddIn();
-  const runtime = await fixture(t, addIn);
+async function mcp(t, runtime) {
   const { server } = createDriveItServer({ runtime, processResolver: async id => id });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   const client = new Client({ name: "drive-it-stalled-test", version: "1" });
   await client.connect(clientTransport);
   t.after(() => client.close());
+  return args => client.callTool({ name: "execute_script", arguments: { processId: PROCESS_ID, ...args } });
+}
 
-  const started = performance.now();
-  const result = await client.callTool({ name: "execute_script", arguments: {
-    processId: PROCESS_ID, displayName: "Copy the walls into the other model", timeoutMs: 1500,
-    source: "doc = revit.document()\nresult = doc.Title",
-  } });
-  const elapsed = performance.now() - started;
-  assert.ok(elapsed >= 1500 && elapsed < 1500 + 300 + 2000, `returned after ${Math.round(elapsed)} ms: the deadline plus the margin`);
-
-  const receipt = result.structuredContent;
+function hintedOnce(result) {
   assert.equal(result.isError, true);
-  assert.equal(receipt.status, "timed_out");
-  assert.equal(receipt.error.code, "RUN_TIMEOUT");
-  assert.equal(receipt.error.message, HOLD_UNANSWERED_MESSAGE);
-  assert.match(receipt.error.message, /^Revit did not answer within the run's time limit, so .*could not be checked/);
-  assert.deepEqual(receipt.error.cause, { code: "RUN_TIMEOUT", message: "Script exceeded 1500 ms and was stopped." }, "the worker's own timeout is kept as the cause");
-  assert.ok(receipt.held, "the run was held");
-  assert.ok(receipt.completedAt);
-
   const text = result.content.at(-1).text;
   assert.equal(text.split(REVIT_DIALOG_HINT).length - 1, 1, text);
   assert.ok(text.startsWith(`${REVIT_DIALOG_HINT} Call get_revit_session again`), text);
   assert.match(text, /Check the prior run's outcome before repeating a change/);
+  return text;
+}
+
+test("a run whose bridge call never answers returns on the server's own deadline: rollback expected, not confirmed", async (t) => {
+  const addIn = fakeAddIn();
+  const runtime = await fixture(t, addIn);
+  const execute = await mcp(t, runtime);
+
+  const started = performance.now();
+  const result = await execute({ displayName: "Copy the walls into the other model", timeoutMs: 1500, source: "doc = revit.document()\nresult = doc.Title" });
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed >= 1500 && elapsed < 1500 + MARGIN_MS + 2000, `returned after ${Math.round(elapsed)} ms: the deadline plus the margin`);
+
+  const receipt = result.structuredContent;
+  assert.equal(receipt.status, "timed_out");
+  assert.equal(receipt.error.code, "RUN_TIMEOUT");
+  assert.equal(receipt.error.requestedEnd, "rollback");
+  assert.equal(receipt.error.message, HOLD_UNANSWERED_MESSAGES.rollback);
+  assert.match(receipt.error.message, /rollback is expected but not confirmed/);
+  assert.deepEqual(receipt.error.cause, { code: "RUN_TIMEOUT", message: "Script exceeded 1500 ms and was stopped." }, "the worker's own timeout is kept as the cause");
+  assert.ok(receipt.held, "the run was held");
+  hintedOnce(result);
 
   // The server let go of the pipe, so the add-in rolls back once its thread is free; hold.end was queued, never sent.
   assert.equal(addIn.pipes.length, 1);
   assert.ok(addIn.pipes[0].destroyed);
   assert.deepEqual(addIn.requests.map(request => request.type), ["hold.begin", "bridge.call"]);
-  // Run history has the receipt.
-  assert.equal((await runtime.history.get(receipt.runId)).status, "timed_out");
+  assert.equal((await runtime.history.get(receipt.runId)).status, "timed_out", "run history has the receipt");
 });
 
-test("a held dry run Revit never answers returns timed out and not rolled back", async (t) => {
-  const addIn = stuckAddIn();
+test("a commit Revit acknowledges only after the margin: the outcome is unknown and the changes stay on the receipt", async (t) => {
+  const addIn = fakeAddIn({ calls: "answer", endAfterMs: 1800 });
   const runtime = await fixture(t, addIn);
-  const receipt = await runtime.execute({
-    processId: PROCESS_ID, displayName: "Rehearse the copy", timeoutMs: 1000, dryRun: true,
-    source: "doc = revit.document()",
+  const execute = await mcp(t, runtime);
+
+  const result = await execute({
+    displayName: "Add Level 2", timeoutMs: 1000,
+    source: "revit.document()\nrevit.create_level(name='L2', elevation=10)\nresult = 'done'",
   });
+  const receipt = result.structuredContent;
+  assert.deepEqual(addIn.requests.map(request => request.type), ["hold.begin", "bridge.call", "model.execute", "hold.end"]);
+  assert.equal(addIn.requests.at(-1).end.outcome, "commit", "the script succeeded, so the server asked Revit to keep it");
   assert.equal(receipt.status, "timed_out");
-  assert.equal(receipt.error.message, HOLD_UNANSWERED_MESSAGE);
+  assert.equal(receipt.error.code, "RUN_TIMEOUT");
+  assert.equal(receipt.error.requestedEnd, "commit");
+  assert.equal(receipt.error.message, HOLD_UNANSWERED_MESSAGES.commit);
+  assert.match(receipt.error.message, /whether it kept this run's changes is unknown.*Revit may have kept them\. Check the model before repeating any change\./);
+  assert.doesNotMatch(receipt.error.message, /roll/, "no rollback is promised");
+  assert.equal(receipt.error.cause, undefined, "the script itself succeeded");
+  assert.equal(receipt.result, "done");
+  assert.deepEqual(receipt.changes, [LEVEL], "the changes Revit may have kept stay on the receipt");
+  assert.deepEqual(receipt.affectedElements, [100]);
+  hintedOnce(result);
+
+  // Revit commits after the server gave up: the receipt above did not claim otherwise, and nothing breaks.
+  await delay(1800);
+  assert.deepEqual(addIn.ended, ["committed"]);
+  assert.equal((await runtime.history.get(receipt.runId)).error.requestedEnd, "commit");
+});
+
+test("a held dry run Revit never answers: rollback not confirmed, and the notes claim no restored model", async (t) => {
+  const addIn = fakeAddIn();
+  const runtime = await fixture(t, addIn);
+  const execute = await mcp(t, runtime);
+  const result = await execute({ displayName: "Rehearse the copy", timeoutMs: 1000, dryRun: true, source: "doc = revit.document()" });
+  const receipt = result.structuredContent;
+  const text = result.content.at(-1).text;
+  assert.match(text, /^DRY RUN, rollback NOT confirmed: .*\n/);
+  assert.equal(text.split(REVIT_DIALOG_HINT).length - 1, 1, text);
+  assert.equal(receipt.status, "timed_out");
+  assert.equal(receipt.error.message, HOLD_UNANSWERED_MESSAGES.rollback);
+  assert.equal(receipt.error.requestedEnd, "rollback");
   assert.equal(receipt.rolledBack, false, "what Revit kept is unknown until its thread is free");
+  assert.equal(receipt.notes[0], DRY_RUN_NOTES.rollbackUnconfirmed);
+  assert.equal(receipt.notes[1], DRY_RUN_NOTES.idsUnconfirmed);
+  assert.ok(!receipt.notes.includes(DRY_RUN_NOTES.notRolledBack), "the error names no documents");
+  assert.ok(!receipt.notes.includes(DRY_RUN_NOTES.ids), "elements are not known to be restored");
   assert.ok(addIn.pipes[0].destroyed);
 });
 
 test("a hold that ends within the margin keeps the add-in's answer", async (t) => {
-  // Revit answers the end, but not the script's call: the worker's timeout ends the run, and the hold ends normally.
-  const addIn = stuckAddIn({ answerEnd: true });
+  // Revit answers the script's call late, after the worker's timeout, and then the end: the hold ends normally.
+  const addIn = fakeAddIn({ calls: 1500, endAfterMs: 0 });
   const runtime = await fixture(t, addIn, { holdEndMarginMs: 5000 });
-  // hold.end queues behind the unanswered call on the real connection, so answer the call's line with a failure first.
-  const realConnector = addIn.connector;
-  addIn.connector = name => {
-    const pipe = realConnector(name);
-    const write = pipe._write.bind(pipe);
-    pipe._write = (chunk, encoding, done) => {
-      write(chunk, encoding, done);
-      const request = JSON.parse(String(chunk).trim());
-      if (request.type === "bridge.call") {
-        setTimeout(() => pipe.push(`${JSON.stringify({ id: request.id, type: "bridge.call", status: "failed", error: { code: "busy", message: "late" } })}\n`), 1500);
-      }
-    };
-    return pipe;
-  };
   const started = performance.now();
-  const receipt = await runtime.execute({
-    processId: PROCESS_ID, displayName: "Read the title", timeoutMs: 1000,
-    source: "doc = revit.document()",
-  });
+  const receipt = await runtime.execute({ processId: PROCESS_ID, displayName: "Read the title", timeoutMs: 1000, source: "doc = revit.document()" });
   assert.ok(performance.now() - started < 4000, "it does not wait out the margin when Revit answers");
   assert.equal(receipt.status, "timed_out");
-  assert.equal(receipt.error.message, "Script exceeded 1000 ms and was stopped.");
+  assert.deepEqual(receipt.error, { code: "RUN_TIMEOUT", message: "Script exceeded 1000 ms and was stopped." });
   assert.deepEqual(addIn.requests.map(request => request.type), ["hold.begin", "bridge.call", "hold.end"]);
 });

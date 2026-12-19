@@ -59,6 +59,9 @@ export const DRY_RUN_NOTES = Object.freeze({
   failed: "This dry run failed; whatever it changed before failing was rolled back: nothing was kept and nothing was saved.",
   timedOut: "This dry run timed out; whatever it changed before timing out was rolled back: nothing was kept and nothing was saved.",
   stopped: "This dry run was stopped; whatever it changed before being stopped was rolled back: nothing was kept and nothing was saved.",
+  // Drive-It stopped waiting for Revit to end the dry run's hold (HOLD_UNANSWERED_MESSAGES.rollback).
+  rollbackUnconfirmed: "This dry run's rollback is not confirmed: Revit did not answer in time, so Drive-It stopped waiting. Revit rolls the dry run back once its thread is free, but nothing reported which documents it changed or that they were restored (changedDocuments is empty for that reason). Tell the user, and check the model before doing anything else.",
+  idsUnconfirmed: "Until Revit answers again, elements and views this dry run created may still exist and elements it modified or deleted may not be restored yet; read them again once Revit answers.",
   ids: "Ids of elements and views this dry run created no longer exist: read them again after the real run. Elements it modified or deleted are in the model as they were, under the same ids.",
   realRun: "Running it for real is a second execution: call execute_script again with the same source or saved revision and the same arguments, without dryRun.",
   skippedFileWrites: "File writes were skipped and are listed in skippedFileWrites; a file the script wrote earlier in the dry run was not there to read. The real run writes them.",
@@ -70,6 +73,7 @@ export const DRY_RUN_NOTES = Object.freeze({
 // A dry-run receipt's first note, by outcome. Only a succeeded dry run applied the script's changes in
 // full; one that failed may have changed nothing, so it says what happened instead.
 export function dryRunOpening(receipt) {
+  if (!receipt.rolledBack && receipt.error?.requestedEnd) return DRY_RUN_NOTES.rollbackUnconfirmed;
   if (!receipt.rolledBack) return DRY_RUN_NOTES.notRolledBack;
   if (receipt.status === "succeeded") return DRY_RUN_NOTES.rolledBack;
   if (receipt.error?.code === "stopped_by_user") return DRY_RUN_NOTES.stopped;
@@ -91,8 +95,13 @@ export const MAX_TARGETS = 50;
 // between Revit calls, on Revit's thread; a call stuck behind a modal Revit dialog never gets there, so without this
 // bound the run, and its tool call, would never return. The margin leaves room for a legitimate commit or rollback.
 export const HOLD_END_MARGIN_MS = 30000;
-// The receipt's error when the hold did not end in time; isRevitStall (session.js) matches its opening words.
-export const HOLD_UNANSWERED_MESSAGE = "Revit did not answer within the run's time limit, so what it kept of this run could not be checked. Drive-It closed its connection; when Revit's thread is free, the add-in ends the hold and rolls back the run's changes since its last save.";
+// The receipt's error when the hold did not end in time, by the end the server had asked for; isRevitStall
+// (session.js) matches their opening words. A commit Revit was still finalizing may land after the server stops
+// waiting, so that case claims nothing; a rollback is what the add-in does once its thread is free, unconfirmed.
+export const HOLD_UNANSWERED_MESSAGES = Object.freeze({
+  commit: "Revit did not answer within the run's time limit, so whether it kept this run's changes is unknown. Drive-It had asked Revit to keep them and stopped waiting; Revit may have kept them. Check the model before repeating any change.",
+  rollback: "Revit did not answer within the run's time limit, so this run's rollback is expected but not confirmed. Drive-It stopped waiting and closed its connection; Revit rolls back the run's changes since its last save once its thread is free. Check the model before repeating a change.",
+});
 
 function invalidArguments(message) {
   const error = new Error(message);
@@ -649,7 +658,10 @@ export class Runtime {
       await this.endDryRun(receipt, context, summary, failedDocuments, evidence ? slots : null);
       return;
     }
-    if (summary?.outcome !== "committed") {
+    if (context.unanswered?.requestedEnd === "commit") {
+      // Revit may have kept the run's changes: they stay on the receipt, under an error that calls the outcome unknown.
+      this.holdEndedEarly(receipt, context, summary);
+    } else if (summary?.outcome !== "committed") {
       for (const key of PROVISIONAL) {
         for (const entry of context.uncommitted.filter(item => item.key === key).sort((left, right) => right.position - left.position)) {
           context[key].splice(entry.position, 1);
@@ -665,15 +677,16 @@ export class Runtime {
   }
 
   // hold.end, bounded by the run's deadline plus a margin. Past it the server stops waiting: it closes the held
-  // connection, so the add-in rolls back when its thread is free, and the run ends with the RUN_TIMEOUT the dialog
-  // hint covers (decision #110). Revit's thread may be blocked inside a call (a modal dialog), where the add-in
-  // cannot reach its own deadline check, and hold.end queues behind that call.
+  // connection and the run ends with the RUN_TIMEOUT the dialog hint covers (decision #110). Revit's thread may be
+  // blocked inside a call (a modal dialog), where the add-in cannot reach its own deadline check, and hold.end queues
+  // behind that call; then the add-in rolls back once its thread is free. Or Revit may still be finalizing a commit,
+  // which can land after the server gave up: context.unanswered.requestedEnd says which end was asked for.
   endWithin(hold, context, outcome, extra) {
     const ending = hold.end(outcome, extra);
     let timer;
     const bound = new Promise((_, reject) => {
       timer = setTimeout(() => {
-        context.unanswered = Object.assign(new Error(HOLD_UNANSWERED_MESSAGE), { code: "RUN_TIMEOUT" });
+        context.unanswered = Object.assign(new Error(HOLD_UNANSWERED_MESSAGES[outcome]), { code: "RUN_TIMEOUT", requestedEnd: outcome });
         hold.abandon?.();
         reject(context.unanswered);
       }, Math.max(0, context.deadline - Date.now()) + this.holdEndMarginMs);
@@ -686,10 +699,14 @@ export class Runtime {
   // A run that succeeded, but whose hold the add-in ended on its own (Stop, deadline), or Revit is gone.
   // When Revit did not answer the end in time, the run timed out whatever the script did; its earlier error is the cause.
   holdEndedEarly(receipt, context, summary) {
-    if (context.unanswered) {
+    const { unanswered } = context;
+    if (unanswered) {
       receipt.status = "timed_out";
-      if (receipt.error?.message !== HOLD_UNANSWERED_MESSAGE) {
-        receipt.error = { code: "RUN_TIMEOUT", message: HOLD_UNANSWERED_MESSAGE, ...(receipt.error ? { cause: receipt.error } : {}) };
+      if (receipt.error?.message !== unanswered.message) {
+        receipt.error = {
+          code: "RUN_TIMEOUT", message: unanswered.message, requestedEnd: unanswered.requestedEnd,
+          ...(receipt.error ? { cause: receipt.error } : {}),
+        };
       }
       return;
     }
@@ -798,7 +815,7 @@ export class Runtime {
     receipt.images ??= [];
     receipt.skippedFileWrites = context.skippedFileWrites;
     if (receipt.status === "succeeded") receipt.actions ??= [];
-    const notes = [dryRunOpening(receipt), DRY_RUN_NOTES.ids, DRY_RUN_NOTES.realRun];
+    const notes = [dryRunOpening(receipt), context.unanswered ? DRY_RUN_NOTES.idsUnconfirmed : DRY_RUN_NOTES.ids, DRY_RUN_NOTES.realRun];
     if (receipt.skippedFileWrites.length) notes.push(DRY_RUN_NOTES.skippedFileWrites);
     if (receipt.mode === DEV) notes.push(DRY_RUN_NOTES.devFiles);
     for (const entry of receipt.worksharing ?? []) {
