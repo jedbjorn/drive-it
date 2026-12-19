@@ -51,6 +51,7 @@ public partial class OperatorWindow : Window
     private Task _modeAction = Task.CompletedTask;
     private Task _refreshAction = Task.CompletedTask;
     private bool _requireDryRun;
+    private bool _autoDismissDialogs;
     private bool _stagedRequested;
     private string? _stagedRunId;
     private bool _stagedRead;
@@ -77,6 +78,7 @@ public partial class OperatorWindow : Window
         McpText.ToolTip = mcpConfigurationPath;
         TimeLimitHelp.Text = ScriptTimeLimit.HelpText;
         RequireDryRunHelp.Text = RequireDryRun.HelpText;
+        AutoDismissDialogsHelp.Text = AutoDismissDialogs.HelpText;
         StagedTab.Content = StagedText.StagedActionsMode;
         HomeTab.Content = StagedText.HomeMode;
         StagedNoneText.Text = StagedText.NoneYet;
@@ -152,6 +154,15 @@ public partial class OperatorWindow : Window
 
     /// <summary>The drawer's error next to Require dry run; null when none is shown.</summary>
     public string? RequireDryRunError => RequireDryRunErrorLine.Visibility == Visibility.Visible ? RequireDryRunErrorLine.Text : null;
+
+    /// <summary>The Auto-dismiss Revit dialogs setting operator.js last reported or saved.</summary>
+    public bool AutoDismissDialogsOn => _autoDismissDialogs;
+
+    /// <summary>The Auto-dismiss Revit dialogs switch as shown.</summary>
+    public bool AutoDismissDialogsSwitchOn => AutoDismissDialogsSwitch.IsChecked == true;
+
+    /// <summary>The drawer's error next to Auto-dismiss Revit dialogs; null when none is shown.</summary>
+    public string? AutoDismissDialogsError => AutoDismissDialogsErrorLine.Visibility == Visibility.Visible ? AutoDismissDialogsErrorLine.Text : null;
 
     /// <summary>True while the mode switcher is shown at the top left.</summary>
     public bool ModeSwitcherShown => ModeSwitcher.Visibility == Visibility.Visible;
@@ -254,6 +265,7 @@ public partial class OperatorWindow : Window
         if (_busy || SettingsOpen) return;
         ShowTimeLimitError(null);
         ShowRequireDryRunError(null);
+        ShowAutoDismissDialogsError(null);
         ShowAgents(null);
         ShowAgentsError(null);
         MainContent.IsEnabled = false;
@@ -319,6 +331,27 @@ public partial class OperatorWindow : Window
     {
         ShowTimeLimit(settings.ScriptTimeLimitSeconds);
         ApplyRequireDryRun(settings.RequireDryRun);
+        ApplyAutoDismissDialogs(settings.AutoDismissDialogs);
+    }
+
+    private void OnAutoDismissDialogsClicked(object sender, RoutedEventArgs e) =>
+        _settingsAction = SaveAutoDismissDialogsAsync(AutoDismissDialogsSwitch.IsChecked == true);
+
+    /// <summary>Saves the switch's new position at once; a failure puts it back to the stored value (spec #33).</summary>
+    private Task SaveAutoDismissDialogsAsync(bool on) =>
+        RunAsync(async () => ApplyAutoDismissDialogs(await _client.SetAutoDismissDialogsAsync(on)), ShowAutoDismissDialogsError);
+
+    private void ApplyAutoDismissDialogs(bool on)
+    {
+        _autoDismissDialogs = on;
+        AutoDismissDialogsSwitch.IsChecked = on;
+    }
+
+    private void ShowAutoDismissDialogsError(string? message)
+    {
+        AutoDismissDialogsErrorLine.Text = message ?? "";
+        AutoDismissDialogsErrorLine.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+        if (!string.IsNullOrEmpty(message)) AutoDismissDialogsSwitch.IsChecked = _autoDismissDialogs;
     }
 
     /// <summary>The stored setting: the switch, and the mode switcher shown only while it is on.</summary>
@@ -620,6 +653,7 @@ public partial class OperatorWindow : Window
         SaveTimeLimitButton.IsEnabled = !_busy;
         DetectAgentsButton.IsEnabled = !_busy;
         RequireDryRunSwitch.IsEnabled = !_busy;
+        AutoDismissDialogsSwitch.IsEnabled = !_busy;
         CloseSettingsButton.IsEnabled = !_busy;
     }
 
@@ -663,6 +697,15 @@ public partial class OperatorWindow : Window
         _settingsAction = Task.CompletedTask;
         RequireDryRunSwitch.IsChecked = RequireDryRunSwitch.IsChecked != true;
         RequireDryRunSwitch.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, RequireDryRunSwitch));
+        return _settingsAction;
+    }
+
+    /// <summary>Clicks the Auto-dismiss Revit dialogs switch and completes once the save has finished (or failed and reverted).</summary>
+    public Task ClickAutoDismissDialogsAsync()
+    {
+        _settingsAction = Task.CompletedTask;
+        AutoDismissDialogsSwitch.IsChecked = AutoDismissDialogsSwitch.IsChecked != true;
+        AutoDismissDialogsSwitch.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, AutoDismissDialogsSwitch));
         return _settingsAction;
     }
 

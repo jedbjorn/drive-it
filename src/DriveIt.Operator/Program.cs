@@ -30,8 +30,8 @@ namespace DriveIt.Operator;
 /// also saves the drawer while Detect runs, with the results and with the failure (<c>light-agents-running.png</c>,
 /// <c>light-agents.png</c>, <c>light-agents-error.png</c>, …).
 /// <c>--staged-actions</c> adds spec #13 AC-18's window half: it turns Require dry run on and off through the
-/// drawer's switch, fails a save, and writes dry-run receipts into run history for Staged Actions mode, so run it
-/// only against a throwaway data directory. With <c>--screenshots</c> it saves every state of the mode
+/// drawer's switch, fails a save, and writes dry-run receipts into run history for Staged Actions mode, then turns
+/// Auto-dismiss Revit dialogs on and off (spec #33), so run it only against a throwaway data directory. With <c>--screenshots</c> it saves every state of the mode
 /// (<c>light-staged-none.png</c>, <c>light-staged.png</c>, <c>light-staged-applied.png</c>,
 /// <c>light-staged-failed.png</c>), the run history with its dry-run rows (<c>light-history.png</c>) and the switch's
 /// failed save (<c>light-settings-require-error.png</c>). <c>--screenshots</c> alone also saves the status window of
@@ -437,7 +437,22 @@ public static class Program
         window.CloseSettingsBy(SettingsCloseRoute.CloseButton);
         var offAgain = new { switcherShown = window.ModeSwitcherShown, mode = window.CurrentMode.ToString() };
 
-        return new { off, turnedOn, on, none, dry, first, home, back, applied, failedId, failed, laterId, waited, failedSave, turnedOff, offAgain };
+        // Spec #33: Auto-dismiss Revit dialogs saves at once, on and off, apart from Require dry run.
+        await Within(window.ClickSettingsAsync(), "The settings drawer did not finish reading the settings.");
+        if (window.AutoDismissDialogsOn)
+            await Within(window.ClickAutoDismissDialogsAsync(), "The Auto-dismiss Revit dialogs switch did not finish saving.");
+        var dismissBefore = window.AutoDismissDialogsSwitchOn;
+        await Within(window.ClickAutoDismissDialogsAsync(), "The Auto-dismiss Revit dialogs switch did not finish saving.");
+        var dismissOn = new
+        {
+            switchBefore = dismissBefore, rows = window.SettingsRowNames, switchOn = window.AutoDismissDialogsSwitchOn,
+            error = window.AutoDismissDialogsError, stored = AutoDismissDialogs.Read(data), requireDryRun = RequireDryRun.Read(data),
+        };
+        await Within(window.ClickAutoDismissDialogsAsync(), "The Auto-dismiss Revit dialogs switch did not finish saving.");
+        var dismissOff = new { switchOn = window.AutoDismissDialogsSwitchOn, error = window.AutoDismissDialogsError, stored = AutoDismissDialogs.Read(data) };
+        window.CloseSettingsBy(SettingsCloseRoute.CloseButton);
+
+        return new { off, turnedOn, on, none, dry, first, home, back, applied, failedId, failed, laterId, waited, failedSave, turnedOff, offAgain, dismissOn, dismissOff };
     }
 
     /// <summary>The window, then the window with the drawer open, as PNGs (spec #23 AC-3 and AC-7).</summary>

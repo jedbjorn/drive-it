@@ -128,14 +128,13 @@ public sealed class OperatorClient(IOperatorRunner runner)
         return ReadTimeLimit(document);
     }
 
-    /// <summary>Both settings from one <c>settings get</c>: the Script time limit and Require dry run.</summary>
+    /// <summary>The drawer's settings from one <c>settings get</c>: the Script time limit, Require dry run and Auto-dismiss Revit dialogs.</summary>
     public async Task<OperatorSettings> GetSettingsAsync(CancellationToken cancellationToken = default)
     {
         var result = await runner.RunAsync(["settings", "get"], cancellationToken).ConfigureAwait(false);
         using var document = Parse(result);
-        var requireDryRun = document?.RootElement is { ValueKind: JsonValueKind.Object } root
-            && root.TryGetProperty(RequireDryRun.PropertyName, out var value) && value.ValueKind == JsonValueKind.True;
-        return new OperatorSettings(ReadTimeLimit(document), requireDryRun);
+        return new OperatorSettings(ReadTimeLimit(document), IsTrue(document, RequireDryRun.PropertyName),
+            IsTrue(document, AutoDismissDialogs.PropertyName));
     }
 
     /// <summary>Turns Require dry run on or off for runs that start after it (spec #13); returns the value operator.js stored.</summary>
@@ -147,6 +146,20 @@ public sealed class OperatorClient(IOperatorRunner runner)
             && root.TryGetProperty(RequireDryRun.PropertyName, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False)
             return value.GetBoolean();
         throw new OperatorException("Drive-It did not report the Require dry run setting.");
+    }
+
+    /// <summary>
+    /// <c>settings set-auto-dismiss-dialogs on|off</c>: turns Auto-dismiss Revit dialogs on or off (spec #33, decision #111);
+    /// returns the value operator.js stored. <c>settings get</c> reports it too (<see cref="GetSettingsAsync"/>).
+    /// </summary>
+    public async Task<bool> SetAutoDismissDialogsAsync(bool on, CancellationToken cancellationToken = default)
+    {
+        var result = await runner.RunAsync(["settings", "set-auto-dismiss-dialogs", on ? "on" : "off"], cancellationToken).ConfigureAwait(false);
+        using var document = Parse(result);
+        if (document?.RootElement is { ValueKind: JsonValueKind.Object } root
+            && root.TryGetProperty(AutoDismissDialogs.PropertyName, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            return value.GetBoolean();
+        throw new OperatorException("Drive-It did not report the Auto-dismiss Revit dialogs setting.");
     }
 
     /// <summary>The last dry run that completed in this workspace (spec #13 "The dry run shown"), or null when there is none.</summary>
@@ -187,6 +200,11 @@ public sealed class OperatorClient(IOperatorRunner runner)
         return rows;
     }
 
+    /// <summary>An on/off setting: only a stored true is on; missing or any other value is off.</summary>
+    private static bool IsTrue(JsonDocument? document, string name) =>
+        document?.RootElement is { ValueKind: JsonValueKind.Object } root
+        && root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
+
     private static int ReadTimeLimit(JsonDocument? document)
     {
         if (document?.RootElement is { ValueKind: JsonValueKind.Object } root
@@ -221,7 +239,7 @@ public sealed class OperatorClient(IOperatorRunner runner)
 }
 
 /// <summary>The stored settings the drawer shows.</summary>
-public sealed record OperatorSettings(int ScriptTimeLimitSeconds, bool RequireDryRun);
+public sealed record OperatorSettings(int ScriptTimeLimitSeconds, bool RequireDryRun, bool AutoDismissDialogs = false);
 
 /// <summary>Tolerant reads of operator.js JSON: unknown fields are ignored and wrong types read as absent.</summary>
 internal static class Json
