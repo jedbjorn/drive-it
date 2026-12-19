@@ -1,11 +1,13 @@
-// Live installed-alpha acceptance for the Unguided runtime (spec #3), script library (spec #4), and
-// the promotion of a checked set_parameters script (spec #9 criterion 5).
+// Live installed-alpha acceptance for the Unguided runtime (spec #3), script library (spec #4), the
+// promotion of a checked set_parameters script (spec #9 criterion 5), and open paths (spec #33 A1, decision #107).
 // Kept outside test/ so node --test does not collect it. Run on the Windows seat with the installed
 // Node, from a copy placed in <install>\app\server so the bundled MCP SDK resolves:
 //   node live.mjs <mcp.json> <revit-pid> <rootA> <rootB> <project.rte> <family.rft> <outside-file>
+// <outside-file> is an existing text file outside both roots, such as
+// C:\Users\Public\Documents\DriveIt-f18\outside.txt; the run overwrites it and saves an RVT beside it.
 // Every observation prints one JSON line; the process exits nonzero if any check fails.
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -82,7 +84,7 @@ checks.record("fixtures saved", True)`,
   });
   check("receipt keeps the run display name", fixtures.value?.displayName === "Live acceptance run", fixtures.value?.displayName);
   check("disposable RVT/RFA fixtures created", fixtures.value?.status === "succeeded" && existsSync(rvt) && existsSync(rfa), fixtures.value?.error || fixtures.error);
-  check("fixture run needed no decision", fixtures.value?.policyDecisionIds.length === 0, fixtures.value?.policyDecisionIds);
+  check("fixture run carries no decision fields", fixtures.value && !("policyDecisionIds" in fixtures.value), fixtures.value?.policyDecisionIds);
 
   // --- Save drafts ---
   const levelSource = `
@@ -241,28 +243,42 @@ files.move(args["b"], args["c"])
 result = files.read(args["c"])
 files.delete(args["c"])
 checks.record("round trip", result == "two", result)`, arguments: { a: path.join(rootB, "a.txt"), b: path.join(rootB, "b.txt"), c: path.join(rootB, "sub-c.txt") } });
-  check("in-root create/overwrite/rename/move/delete need no decision", inRoot.value?.status === "succeeded" && inRoot.value.policyDecisionIds.length === 0, inRoot.value?.error || inRoot.value?.policyDecisionIds);
+  check("in-root create/overwrite/rename/move/delete need no decision", inRoot.value?.status === "succeeded" && !("policyDecisionIds" in inRoot.value), inRoot.value?.error || inRoot.value?.policyDecisionIds);
+
+  // --- Open paths outside the workspace (spec #33 A1, decision #107): no approval, no decisions row ---
+  const outsideRuns = [];
   const before = readFileSync(outsideFile, "utf8");
-  const outsideKey = `outside-${stamp}`;
-  const outsideArgs = { source: "files.write(args['path'], 'changed')", arguments: { path: outsideFile }, idempotencyKey: outsideKey };
-  const pending = await run(outsideArgs);
-  check("outside-root write is pending", pending.value?.status === "pending", pending.value?.status);
-  const decision = operator("decisions", "list").find(row => row.runId === pending.value.runId && row.status === "pending");
-  check("pending request carries the run display name", decision?.displayName === "Live acceptance run", decision?.displayName);
-  check("history lists the run by display name", operator("history", "list").find(row => row.runId === pending.value.runId)?.displayName === "Live acceptance run");
-  operator("decisions", "deny", decision.id);
-  const denied = await run(outsideArgs);
-  check("denied outside-root write returns denied", denied.value?.status === "denied", denied.value?.status);
-  check("denied target unchanged", readFileSync(outsideFile, "utf8") === before, before);
-  const approveKey = `outside-approve-${stamp}`;
-  const readArgs = { source: "result = files.read(args['path'])", arguments: { path: outsideFile }, idempotencyKey: approveKey };
-  const readPending = await run(readArgs);
-  const readDecision = operator("decisions", "list").find(row => row.runId === readPending.value.runId && row.status === "pending");
-  operator("decisions", "approve", readDecision.id);
-  const approved = await run(readArgs);
-  check("approved outside-root read succeeds", approved.value?.status === "succeeded" && approved.value.result === before, approved.value?.status);
-  const again = await run({ ...readArgs, idempotencyKey: `${approveKey}-again` });
-  check("approval is not reused", again.value?.status === "pending", again.value?.status);
+  const written = `changed ${stamp}`;
+  const write = await run({ source: "files.write(args['path'], args['text'])\nresult = files.read(args['path'])", arguments: { path: outsideFile, text: written }, idempotencyKey: `outside-${stamp}` });
+  outsideRuns.push(write.value?.runId);
+  check("outside-root write succeeds with no approval", write.value?.status === "succeeded" && write.value.result === written, write.value?.status || write.error);
+  check("outside-root write changed the file", readFileSync(outsideFile, "utf8") === written && before !== written, before);
+  check("outside-root write is on the receipt", write.value?.changes.some(effect => effect.operation === "write_file" && effect.paths[0].toLowerCase() === outsideFile.toLowerCase()), write.value?.changes);
+  check("outside-root receipt carries no decision fields", write.value && !("policyDecisionIds" in write.value) && !("policyRequests" in write.value), write.value);
+  check("history lists the run by display name", operator("history", "list").find(row => row.runId === write.value?.runId)?.displayName === "Live acceptance run");
+  const outsideRvt = path.join(path.dirname(outsideFile), `outside-${stamp}.rvt`);
+  const document = await run({ source: `
+revit.create_document(templatePath=args["rte"], kind="rvt")
+revit.save_as_document(destinationPath=args["rvt"])
+revit.close_document()
+snap = revit.open_document(path=args["rvt"])["document"]
+revit.close_document()
+checks.record("reopened outside the root", bool(snap), snap.get("path"))`, arguments: { rte: projectTemplate, rvt: outsideRvt }, idempotencyKey: `outside-rvt-${stamp}` });
+  outsideRuns.push(document.value?.runId);
+  check("outside-root document is created, saved and opened with no approval", document.value?.status === "succeeded" && existsSync(outsideRvt), document.value?.status || document.error);
+  check("no outside-root run waited for a person", outsideRuns.length === 2 && outsideRuns.every(Boolean)
+    && operator("history", "list").filter(row => outsideRuns.includes(row.runId)).every(row => row.status === "succeeded"), outsideRuns);
+  // A decisions folder from before decision #107 may exist on an upgraded seat; it is ignored, and no run adds to it.
+  const decisionsDir = path.join(env.DRIVE_IT_DATA_DIR, "decisions");
+  const rows = existsSync(decisionsDir) ? readdirSync(decisionsDir).filter(name => name.endsWith(".json")).map(name => JSON.parse(readFileSync(path.join(decisionsDir, name), "utf8"))) : [];
+  check("no decisions row written for the outside-root runs", !rows.some(row => outsideRuns.includes(row.runId)), rows.length);
+  let decisionsCommand = null;
+  try {
+    operator("decisions", "list");
+  } catch (error) {
+    decisionsCommand = error.status;
+  }
+  check("operator.js has no decisions command", decisionsCommand === 2, decisionsCommand);
 
   // --- Self-contained runtime and failure modes (spec #3) ---
   const pip = await run({ source: "import pip" });
