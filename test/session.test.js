@@ -111,6 +111,16 @@ test("only a Revit that did not answer gets the dialog hint", () => {
     // As a receipt stores it, and wrapped as a capture failure with the stall as its cause.
     { code: "EXECUTION_FAILED", message: "Revit connection timed out." },
     Object.assign(error("The capture did not complete in Revit: Revit connection timed out.", "EXPORT_FAILED"), { cause: error("Revit connection timed out.") }),
+    // Another Drive-It request holds the single pipe instance: Node's connect ETIMEDOUT (Windows waits ~30 s for a busy
+    // pipe) or EBUSY, bare, as a receipt stores it, wrapped by a hold that could not open, and as a script's error.
+    error(String.raw`connect ETIMEDOUT \\.\pipe\drive-it-4584`, "ETIMEDOUT"),
+    error(String.raw`connect EBUSY \\.\pipe\drive-it-4584`, "EBUSY"),
+    error("connect EBUSY", "EBUSY"),
+    { code: "ETIMEDOUT", message: String.raw`connect ETIMEDOUT \\.\pipe\drive-it-4584` },
+    error(String.raw`Revit could not be held for this run: connect ETIMEDOUT \\.\pipe\drive-it-4584`, "ETIMEDOUT"),
+    { code: "SCRIPT_FAILED", message: String.raw`connect ETIMEDOUT \\.\pipe\drive-it-4584` },
+    // The server stopped waiting for a hold to end (runtime.js HOLD_UNANSWERED_MESSAGE).
+    error("Revit did not answer within the run's time limit, so what it kept of this run could not be checked.", "RUN_TIMEOUT"),
   ];
   for (const stall of stalls) {
     assert.ok(isRevitStall(stall), stall.message);
@@ -120,6 +130,9 @@ test("only a Revit that did not answer gets the dialog hint", () => {
   const others = [
     null,
     error("connect ENOENT", "ENOENT"),
+    error(String.raw`connect ENOENT \\.\pipe\drive-it-4584`, "ENOENT"),
+    error(String.raw`connect ECONNREFUSED \\.\pipe\drive-it-4584`, "ECONNREFUSED"),
+    { code: "SCRIPT_FAILED", message: "connect ETIMEDOUT to the license server" },
     error("Revit is no longer held for this run.", "HOLD_LOST"),
     error("Unexpected Revit process ID."),
     error("Run the MCP server on the Windows machine hosting Revit."),

@@ -235,11 +235,22 @@ export function sessionError(error) {
 
 // Revit did not answer in time: what a dialog blocking Revit's thread looks like from here. It follows error.cause, so
 // a wrapped failure (a capture's EXPORT_FAILED) still counts, and it survives serialization into a script receipt.
+// A connect that fails ETIMEDOUT or EBUSY means another Drive-It request still holds the add-in's single pipe instance:
+// on Windows, Node waits about 30 s for a busy pipe and then reports ETIMEDOUT; EBUSY is what is left after the retries.
 export function isRevitStall(error) {
   if (!error) return false;
   return /^(Revit connection timed out\.|Revit disconnected before )/.test(error.message)
-    || (error.code === "RUN_TIMEOUT" && error.message?.startsWith("Revit did not answer within the run's time limit, so its targets could not be checked"))
+    || isHeldPipe(error)
+    || (error.code === "RUN_TIMEOUT" && error.message?.startsWith("Revit did not answer within the run's time limit, so "))
     || isRevitStall(error.cause);
+}
+
+// Also inside a wrapped message ("Revit could not be held for this run: connect ETIMEDOUT …"), and once a script's
+// error has replaced the code, by the pipe name.
+function isHeldPipe(error) {
+  const message = error.message ?? "";
+  return /\bconnect (ETIMEDOUT|EBUSY)\b/.test(message)
+    && (error.code === "ETIMEDOUT" || error.code === "EBUSY" || /\\pipe\\drive-it-\d+\b/.test(message));
 }
 
 // Match transport evidence that also survives serialization into a script receipt.

@@ -23,6 +23,9 @@ const document = (processId, title) => ({
 const greeting = (processId, version = "2026") => ({ processId, version, build: "test-build" });
 const processRow = (processId, ownerSid = SID) => ({ processId, ownerSid });
 const pipeError = code => Object.assign(new Error(`connect ${code}`), { code });
+// What Node reports for a named pipe: on Windows a pipe another Drive-It request holds fails ETIMEDOUT after about 30 s
+// (EBUSY once openPipe's retries run out); ENOENT is a pipe nobody serves.
+const namedPipeError = (code, id) => Object.assign(new Error(`connect ${code} \\\\.\\pipe\\drive-it-${id}`), { code, syscall: "connect" });
 // A Revit whose thread is blocked (by a dialog, say): how each broker call ends.
 const stallError = stall => new Error(stall === "timeout" ? "Revit connection timed out." : "Revit disconnected before sending a complete response.");
 const DIALOG_HINT = /A Revit error or dialog may be open; ask the user to check Revit, close it, then retry\./;
@@ -37,6 +40,7 @@ async function serve(mode, base) {
     const row = await item(id);
     if (!row) throw pipeError("ENOENT");
     if (row.busy) throw pipeError("EBUSY");
+    if (row.pipe) throw namedPipeError(row.pipe, id);
     // The greeting comes off Revit's thread, so a "busy" Revit still sends it.
     if (row.stall && row.stall !== "busy") throw stallError(row.stall);
     return { ...greeting(id, row.version), connectionIdentity: `test:${id}` };
@@ -69,6 +73,7 @@ async function serve(mode, base) {
       setImmediate(() => {
         if (pipe.destroyed) return;
         if (!row || row.busy) return pipe.emit("error", pipeError(row?.busy ? "EBUSY" : "ENOENT"));
+        if (row.pipe) return pipe.emit("error", namedPipeError(row.pipe, id));
         pipe.emit("connect");
         if (!row.slow) pipe.push(`${JSON.stringify(greeting(row.wrongPid ?? id, row.version))}\n`);
       });
@@ -92,6 +97,7 @@ async function serve(mode, base) {
     },
     brokerExecutor: async (id, envelope, { onSession }) => {
       if ((await item(id))?.stall) throw stallError((await item(id)).stall);
+      if ((await item(id))?.pipe) throw namedPipeError((await item(id)).pipe, id);
       onSession(await sessionReader(id));
       const doc = (await item(id)).documents.find(doc => doc.uniqueId === envelope.document.uniqueId);
       assert.ok(doc, "capture must use the PID that owns the requested document");
@@ -214,6 +220,32 @@ async function testDiscovery(t, mode) {
   // An explicit processId whose pipe stays busy after the retries: the same stall discovery lists as busy.
   await setState([111, 222, 333].map(id => processRow(id)), { ...pipes, 714: { busy: true } });
   hinted(await inspect(714), new RegExp(`^Could not inspect Revit process 714\\. connect EBUSY ${DIALOG_HINT.source} Call get_revit_session again.*Never launch another Revit`));
+
+  // A pipe another Drive-It request still holds (a run stuck behind a Revit dialog), as Node reports it: every broker
+  // tool says so once, with and without a processId. A pipe nobody serves (ENOENT, no Drive-It) gets no hint.
+  for (const code of ["ETIMEDOUT", "EBUSY"]) {
+    const id = code === "ETIMEDOUT" ? 715 : 716;
+    const pipeText = namedPipeError(code, id).message.replace(/[.\\]/g, "\\$&");
+    await setState([processRow(id)], { [id]: { pipe: code, documents: [document(id, `Held ${id}`)] } });
+    hinted(await inspect(id), new RegExp(`^Could not inspect Revit process ${id}\\. ${pipeText} ${DIALOG_HINT.source} Call get_revit_session again.*Never launch another Revit`));
+    const listed = value(await discover());
+    assert.deepEqual(listed.sessions, [{ processId: id, version: null, build: null, status: code === "EBUSY" ? "busy" : "unavailable", openDocuments: null }]);
+    assert.equal(listed.guidance.match(new RegExp(DIALOG_HINT, "g")).length, 1, listed.guidance);
+    const run = await execute({ processId: id, idempotencyKey: `held-${code}` });
+    hinted(run, new RegExp(`^${DIALOG_HINT.source} Call get_revit_session again.*Check the prior run's outcome`));
+    assert.deepEqual(run.structuredContent.error, { code, message: namedPipeError(code, id).message });
+    // Without a processId: a busy pipe is the sole usable session and the run fails on it; an ungreeted one does not resolve.
+    hinted(await execute(), code === "EBUSY"
+      ? new RegExp(`^${DIALOG_HINT.source} Call get_revit_session again.*Check the prior run's outcome`)
+      : new RegExp(`REVIT_UNAVAILABLE.*${DIALOG_HINT.source}`));
+    hinted(await capture({ processId: id, document: { uniqueId: `document-${id}` } }), new RegExp(`EXPORT_FAILED.*${pipeText}.*${DIALOG_HINT.source}.*No image was captured`));
+  }
+  await setState([processRow(717)], { 717: { pipe: "ENOENT", documents: [document(717, "Gone")] } });
+  assert.doesNotMatch(blocked(await inspect(717), /^Could not inspect Revit process 717\. Check the Revit process ID.*Never launch another Revit/), DIALOG_HINT);
+  const absent = await execute({ processId: 717, idempotencyKey: "absent-pipe" });
+  assert.doesNotMatch(blocked(absent, /Call get_revit_session again.*Check the prior run's outcome/), DIALOG_HINT);
+  assert.equal(absent.structuredContent.error.code, "ENOENT");
+  assert.doesNotMatch(blocked(await capture({ processId: 717, document: { uniqueId: "document-717" } }), /EXPORT_FAILED.*connect ENOENT.*No image was captured/), DIALOG_HINT);
 
   await setState([
     ...[111, 444, 555, 666, 777, 888, 901, 902].map(id => processRow(id)), processRow(333, FOREIGN_SID),
