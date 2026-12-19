@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { revitContent, revitContentFolders } from "../server/content.js";
 import { EventEmitter } from "node:events";
-import { openPipe } from "../server/session.js";
+import { isRevitStall, isSessionConnectionError, openPipe, REVIT_DIALOG_HINT, SESSION_RECOVERY, sessionRecovery } from "../server/session.js";
 
 test("Revit's installed templates, family template folders, and libraries are listed for the session's version", async (t) => {
   const programData = await mkdtemp(path.join(tmpdir(), "drive-it-content-"));
@@ -100,4 +100,40 @@ test("a busy pipe is waited on for connectWaitMs; an absent one only briefly", a
   const refused = scriptedConnector(["EACCES"]);
   await assert.rejects(openPipe(1, { waitMs: 30_000, connector: refused.connector }), { code: "EACCES" });
   assert.equal(refused.calls.length, 1);
+});
+
+// Decision #110: a stall that a Revit dialog may cause carries the hint; other connection errors do not.
+test("only a Revit that did not answer gets the dialog hint", () => {
+  const error = (message, code) => Object.assign(new Error(message), code ? { code } : {});
+  const stalls = [
+    error("Revit connection timed out."),
+    error("Revit disconnected before sending a complete response."),
+    error("Revit disconnected before the request was sent."),
+    error("Revit did not answer within the run's time limit, so its targets could not be checked and no line of the script ran.", "RUN_TIMEOUT"),
+    // As a receipt stores it, and wrapped as a capture failure with the stall as its cause.
+    { code: "EXECUTION_FAILED", message: "Revit connection timed out." },
+    Object.assign(error("The capture did not complete in Revit: Revit connection timed out.", "EXPORT_FAILED"), { cause: error("Revit connection timed out.") }),
+  ];
+  for (const stall of stalls) {
+    assert.ok(isRevitStall(stall), stall.message);
+    assert.ok(isSessionConnectionError(stall), stall.message);
+    assert.equal(sessionRecovery(stall), `${REVIT_DIALOG_HINT} ${SESSION_RECOVERY}`);
+  }
+  const others = [
+    null,
+    error("connect ENOENT", "ENOENT"),
+    error("Revit is no longer held for this run.", "HOLD_LOST"),
+    error("Unexpected Revit process ID."),
+    error("Run the MCP server on the Windows machine hosting Revit."),
+    error("Worker timed out.", "RUN_TIMEOUT"),
+    error("Script exceeded 30000 ms and was stopped.", "RUN_TIMEOUT"),
+    error("Revit did not answer within the run's time limit, so its targets could not be checked.", "EXECUTION_FAILED"),
+    error("The capture did not complete in Revit: Revit connection timed out.", "EXPORT_FAILED"),
+  ];
+  for (const other of others) {
+    assert.equal(isRevitStall(other), false, other?.message);
+    assert.equal(sessionRecovery(other), SESSION_RECOVERY);
+  }
+  assert.match(REVIT_DIALOG_HINT, /^A Revit error or dialog may be open; ask the user to check Revit, close it, then retry\.$/);
+  assert.doesNotMatch(REVIT_DIALOG_HINT, /launch|start|another Revit/i);
 });

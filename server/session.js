@@ -7,6 +7,9 @@ import { windowsPowerShellJson } from "./powershell.js";
 export const REVIT_VERSIONS = ["2026", "2027"];
 export const REVIT_VERSION_NAMES = `${REVIT_VERSIONS.slice(0, -1).join(", ")} or ${REVIT_VERSIONS.at(-1)}`;
 export const SESSION_RECOVERY = "Call get_revit_session again and match the requested model. If the target is still unclear or unreachable, check what the user sees and recheck that existing instance. Never launch another Revit to get past a blocker.";
+// Decision #110 (flag #15): a modal Revit dialog blocks Revit's thread, so a broker request stalls. Drive-It cannot tell
+// a dialog from another stall and never answers one; it only tells the agent to have the user look.
+export const REVIT_DIALOG_HINT = "A Revit error or dialog may be open; ask the user to check Revit, close it, then retry.";
 
 const sessionSchema = z.object({
   processId: z.number().int().positive(),
@@ -230,13 +233,27 @@ export function sessionError(error) {
     : error.message;
 }
 
+// Revit did not answer in time: what a dialog blocking Revit's thread looks like from here. It follows error.cause, so
+// a wrapped failure (a capture's EXPORT_FAILED) still counts, and it survives serialization into a script receipt.
+export function isRevitStall(error) {
+  if (!error) return false;
+  return /^(Revit connection timed out\.|Revit disconnected before )/.test(error.message)
+    || (error.code === "RUN_TIMEOUT" && error.message?.startsWith("Revit did not answer within the run's time limit, so its targets could not be checked"))
+    || isRevitStall(error.cause);
+}
+
 // Match transport evidence that also survives serialization into a script receipt.
 export function isSessionConnectionError(error) {
   if (!error) return false;
   return error.code === "HOLD_LOST"
-    || /^(Revit connection timed out\.|Revit disconnected before |Unexpected Revit process ID\.|Run the MCP server on the Windows machine hosting Revit\.)/.test(error.message)
-    || (error.code === "RUN_TIMEOUT" && error.message?.startsWith("Revit did not answer within the run's time limit, so its targets could not be checked"))
+    || isRevitStall(error)
+    || /^(Unexpected Revit process ID\.|Run the MCP server on the Windows machine hosting Revit\.)/.test(error.message)
     || (typeof error.code === "string" && /\\pipe\\drive-it-\d+\b/.test(error.message));
+}
+
+/** SESSION_RECOVERY, led by the dialog hint when the error is a stall. */
+export function sessionRecovery(error) {
+  return isRevitStall(error) ? `${REVIT_DIALOG_HINT} ${SESSION_RECOVERY}` : SESSION_RECOVERY;
 }
 
 const SESSION_PIPE = /^drive-it-(\d+)$/;
@@ -366,7 +383,7 @@ export async function resolveProcessId(processId, options) {
   const usable = sessions.filter(row => row.status !== "unavailable");
   if (usable.length === 1 && !hasUnverifiedBusyPipe) return usable[0].processId;
   if (usable.length === 0) {
-    throw sessionLookupError("REVIT_UNAVAILABLE", `Revit is running, but no Drive-It pipe answered. ${SESSION_RECOVERY}`);
+    throw sessionLookupError("REVIT_UNAVAILABLE", `Revit is running, but no Drive-It pipe answered. ${REVIT_DIALOG_HINT} ${SESSION_RECOVERY}`);
   }
   let ambiguity = "Another Drive-It pipe is busy and its ownership is unverified.";
   if (usable.length > 1) {

@@ -23,6 +23,9 @@ const document = (processId, title) => ({
 const greeting = (processId, version = "2026") => ({ processId, version, build: "test-build" });
 const processRow = (processId, ownerSid = SID) => ({ processId, ownerSid });
 const pipeError = code => Object.assign(new Error(`connect ${code}`), { code });
+// A Revit whose thread is blocked (by a dialog, say): how each broker call ends.
+const stallError = stall => new Error(stall === "timeout" ? "Revit connection timed out." : "Revit disconnected before sending a complete response.");
+const DIALOG_HINT = /A Revit error or dialog may be open; ask the user to check Revit, close it, then retry\./;
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0yQAAAAASUVORK5CYII=";
 
 async function serve(mode, base) {
@@ -33,6 +36,8 @@ async function serve(mode, base) {
   const sessionReader = async id => {
     const row = await item(id);
     if (!row) throw pipeError("ENOENT");
+    // The greeting comes off Revit's thread, so a "busy" Revit still sends it.
+    if (row.stall && row.stall !== "busy") throw stallError(row.stall);
     return { ...greeting(id, row.version), connectionIdentity: `test:${id}` };
   };
   const discoveryOptions = {
@@ -72,15 +77,20 @@ async function serve(mode, base) {
   const { server, runtime, references } = createDriveItServer({
     mode, modeResolver: async () => mode, dataDir: base, launchRoot: base,
     discoveryOptions, sessionReader, documentsReader: async id => (await item(id)).documents,
-    documentReader: async (id, request) => ({
-      status: "succeeded", targets: (await item(id)).documents.filter(doc => request.targets.includes(doc.uniqueId)),
-    }),
+    documentReader: async (id, request) => {
+      const row = await item(id);
+      // "busy": the add-in waited out the run's time for Revit's thread.
+      if (row.stall === "busy") return { status: "busy" };
+      if (row.stall) throw stallError(row.stall);
+      return { status: "succeeded", targets: row.documents.filter(doc => request.targets.includes(doc.uniqueId)) };
+    },
     workerRunner: async ({ processId, targets, source }) => {
       if (source === "generic timeout") return { status: "timed_out", error: { code: "RUN_TIMEOUT", message: "Worker timed out." } };
       if (source === "hold lost") return { status: "failed", error: { code: "HOLD_LOST", message: "Revit is no longer held for this run." } };
       return { status: "succeeded", result: { processId, targets } };
     },
     brokerExecutor: async (id, envelope, { onSession }) => {
+      if ((await item(id))?.stall) throw stallError((await item(id)).stall);
       onSession(await sessionReader(id));
       const doc = (await item(id)).documents.find(doc => doc.uniqueId === envelope.document.uniqueId);
       assert.ok(doc, "capture must use the PID that owns the requested document");
@@ -166,9 +176,9 @@ async function testDiscovery(t, mode) {
   assert.equal(captured.structuredContent.revit.processId, 222);
   assert.deepEqual(captured.structuredContent.document, libraryTarget);
 
-  blocked(await inspect(999), /get_revit_session.*recheck that existing instance.*Never launch another Revit/);
+  assert.doesNotMatch(blocked(await inspect(999), /get_revit_session.*recheck that existing instance.*Never launch another Revit/), DIALOG_HINT);
   const failed = await execute({ processId: 999, idempotencyKey: "stale-pid" });
-  blocked(failed, /get_revit_session.*Never launch another Revit.*Check the prior run's outcome/);
+  assert.doesNotMatch(blocked(failed, /get_revit_session.*Never launch another Revit.*Check the prior run's outcome/), DIALOG_HINT);
   assert.deepEqual(failed.structuredContent.error, { code: "ENOENT", message: "connect ENOENT" });
   assert.equal(failed.structuredContent.guidance, undefined);
   const replay = await execute({ processId: 999, idempotencyKey: "stale-pid" });
@@ -176,10 +186,30 @@ async function testDiscovery(t, mode) {
   const failedDryRun = await execute({ processId: 999, dryRun: true });
   assert.doesNotMatch(blocked(failedDryRun, /DRY RUN.*\n.*Check the prior run's outcome/), /Nothing was kept/);
   const holdLost = await execute({ processId: 111, source: "hold lost" });
-  blocked(holdLost, /get_revit_session.*Check the prior run's outcome/);
+  assert.doesNotMatch(blocked(holdLost, /get_revit_session.*Check the prior run's outcome/), DIALOG_HINT);
   const unrelated = await execute({ processId: 111, source: "generic timeout" });
   assert.equal(blocked(unrelated, /RUN_TIMEOUT/), JSON.stringify(unrelated.structuredContent));
-  blocked(await capture({ processId: 999, document: { uniqueId: library.uniqueId } }), /EXPORT_FAILED.*connect ENOENT.*get_revit_session.*Never launch another Revit.*No image was captured/);
+  assert.doesNotMatch(blocked(await capture({ processId: 999, document: { uniqueId: library.uniqueId } }), /EXPORT_FAILED.*connect ENOENT.*get_revit_session.*Never launch another Revit.*No image was captured/), DIALOG_HINT);
+
+  // Decision #110: a Revit that does not answer may have a dialog open. Every tool result for a stall says so, once.
+  const stalled = { 711: "timeout", 712: "disconnect", 713: "busy" };
+  await setState([111, 222, 333].map(id => processRow(id)), {
+    ...pipes, ...Object.fromEntries(Object.entries(stalled).map(([id, stall]) => [id, { stall, documents: [document(id, `Stalled ${id}`)] }])),
+  });
+  const hinted = (result, pattern) => {
+    const text = blocked(result, pattern);
+    assert.equal(text.match(new RegExp(DIALOG_HINT, "g")).length, 1, text);
+    return text;
+  };
+  for (const [id, stall] of Object.entries(stalled)) {
+    const run = await execute({ processId: Number(id), targets: [`document-${id}`] });
+    hinted(run, new RegExp(`^${DIALOG_HINT.source} Call get_revit_session again.*Never launch another Revit.*Check the prior run's outcome`));
+    if (stall === "busy") assert.match(run.structuredContent.error.message, /^Revit did not answer.*could not be checked/);
+    assert.equal(run.structuredContent.error.code, stall === "busy" ? "RUN_TIMEOUT" : "EXECUTION_FAILED");
+    if (stall === "busy") continue;
+    hinted(await inspect(Number(id)), new RegExp(`^Could not inspect Revit process ${id}\\. Revit (connection timed out|disconnected before).*${DIALOG_HINT.source}.*Never launch another Revit`));
+    hinted(await capture({ processId: Number(id), document: { uniqueId: `document-${id}` } }), new RegExp(`EXPORT_FAILED.*${DIALOG_HINT.source}.*No image was captured`));
+  }
 
   await setState([
     ...[111, 444, 555, 666, 777, 888, 901, 902].map(id => processRow(id)), processRow(333, FOREIGN_SID),
@@ -200,7 +230,7 @@ async function testDiscovery(t, mode) {
     { ...greeting(901), status: "connected", openDocuments: null },
     { processId: 902, status: "unavailable", version: null, build: null, openDocuments: null },
   ]);
-  assert.match(partial.guidance, /busy.*did not return a Drive-It greeting.*documents could not be read.*If a gap affects.*recheck.*Never launch another Revit/);
+  assert.match(partial.guidance, new RegExp(`busy.*did not return a Drive-It greeting.*documents could not be read\\. ${DIALOG_HINT.source} If a gap affects.*recheck.*Never launch another Revit`));
   const healthyDetail = value(await inspect(111));
   assert.deepEqual(healthyDetail.openDocuments, [school]);
   assert.equal(healthyDetail.guidance, undefined);
@@ -219,13 +249,19 @@ async function testDiscovery(t, mode) {
   assert.deepEqual(unavailable.sessions, [
     { processId: 222, version: null, build: null, status: "unavailable", openDocuments: null },
   ]);
-  assert.match(unavailable.guidance, /did not return a Drive-It greeting/);
-  blocked(await execute(), /REVIT_UNAVAILABLE.*recheck that existing instance.*Never launch another Revit/);
+  assert.match(unavailable.guidance, new RegExp(`did not return a Drive-It greeting\\. ${DIALOG_HINT.source}`));
+  blocked(await execute(), new RegExp(`REVIT_UNAVAILABLE.*no Drive-It pipe answered\\. ${DIALOG_HINT.source}.*recheck that existing instance.*Never launch another Revit`));
+  // A sole Revit whose open documents cannot be read (its thread is blocked) gets the hint as well.
+  await setState([processRow(222)], { 222: { unreadable: true } });
+  const unread = value(await discover());
+  assert.equal(unread.openDocuments, null);
+  assert.match(unread.guidance, new RegExp(`documents could not be read\\. ${DIALOG_HINT.source}`));
   await setState([processRow(111), processRow(333, FOREIGN_SID), processRow(999, null)], pipes);
   const incomplete = value(await discover());
   assert.equal(incomplete.inventoryIncomplete, true);
   assert.deepEqual(incomplete.sessions, expected.slice(0, 2));
   assert.match(incomplete.guidance, /inventory is incomplete/);
+  assert.doesNotMatch(incomplete.guidance, DIALOG_HINT);
   const fallbackPipes = { 222: pipes[222], 999: { busy: true } };
   const libraryCapture = { document: { uniqueId: library.uniqueId } };
   const assertPrivateAmbiguity = result => {

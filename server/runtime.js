@@ -399,7 +399,7 @@ export class Runtime {
       response = { status: "busy" };
     }
     if (response.status === "busy") {
-      const error = new Error(`Revit did not answer within the run's time limit, so its targets could not be checked and no line of the script ran. A dialog open in Revit is the usual cause: ask the user to close it, then run the call again.`);
+      const error = new Error(`Revit did not answer within the run's time limit, so its targets could not be checked and no line of the script ran.`);
       error.code = "RUN_TIMEOUT";
       throw error;
     }

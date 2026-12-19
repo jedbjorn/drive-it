@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { apiReference, apiVersion, BRIDGE_GUIDANCE, BUILT_IN_DOCUMENTS_GUIDANCE, DOCUMENT_DESCRIPTION, DOCUMENTS_GUIDANCE, DRY_RUN_GUIDANCE, GUARDRAIL_STATEMENT, OPEN_DOCUMENTS_DESCRIPTION, SAFETY_AND_ABILITY, TARGETS_DESCRIPTION } from "./reference.js";
 import { DRY_RUN_VIEW_LIMIT, MAX_TARGETS, Runtime } from "./runtime.js";
 import { revitContent } from "./content.js";
-import { discoverSessions, emptyInventoryError, executeBroker, isSessionConnectionError, openDocument, readOpenDocuments, readSession, resolveProcessId, REVIT_VERSION_NAMES, SESSION_RECOVERY, sessionError } from "./session.js";
+import { discoverSessions, emptyInventoryError, executeBroker, isSessionConnectionError, openDocument, readOpenDocuments, readSession, resolveProcessId, REVIT_DIALOG_HINT, REVIT_VERSION_NAMES, sessionError, sessionRecovery } from "./session.js";
 import { launchRootFrom, MAX_MARK_CATEGORIES, NOT_MARKED_REASONS, PIXEL_SIZE, ReferenceImages, retentionFrom } from "./capture.js";
 import { defaultDataDir } from "./store.js";
 import { DEV, installMode, STANDARD } from "./mode.js";
@@ -71,6 +71,8 @@ function discoveryGuidance(sessions, inventoryIncomplete) {
   if (sessions.some(row => row.status === "unavailable")) gaps.push("Some instances did not return a Drive-It greeting.");
   if (sessions.some(row => row.status === "connected" && row.openDocuments === null)) gaps.push("Some open documents could not be read.");
   if (gaps.length === 0) return {};
+  // A Revit that did not answer (busy, no greeting, documents unread) may be blocked by a dialog (decision #110).
+  if (sessions.some(row => row.status !== "connected" || row.openDocuments === null)) gaps.push(REVIT_DIALOG_HINT);
   return { guidance: `${gaps.join(" ")} If a gap affects the requested model, check what the user sees and recheck the existing instance. Never launch another Revit to get past a blocker.` };
 }
 
@@ -87,7 +89,7 @@ function statusGuidance(receipt) {
     (receipt.workspaceRoot && receipt.session === null) || isSessionConnectionError(receipt.error)
   );
   const recovery = connectionFailed
-    ? `${SESSION_RECOVERY} Check the prior run's outcome before repeating a change.\n`
+    ? `${sessionRecovery(receipt.error)} Check the prior run's outcome before repeating a change.\n`
     : "";
   if (receipt.dryRun) {
     const dryRun = `DRY RUN, ${receipt.rolledBack ? "rolled back" : "NOT fully rolled back"}: compare actions, checks and images with the request.`;
@@ -191,7 +193,7 @@ export function createDriveItServer(options = {}) {
         try {
           info = await sessionReader(processId);
         } catch (error) {
-          return { isError: true, content: [{ type: "text", text: `Could not inspect Revit process ${processId}. ${sessionError(error)} ${SESSION_RECOVERY}` }] };
+          return { isError: true, content: [{ type: "text", text: `Could not inspect Revit process ${processId}. ${sessionError(error)} ${sessionRecovery(error)}` }] };
         }
         openDocuments = await documentsReader(processId);
       }
@@ -329,7 +331,7 @@ export function createDriveItServer(options = {}) {
         structuredContent: receipt,
       };
     } catch (error) {
-      const guidance = isSessionConnectionError(error) ? ` ${SESSION_RECOVERY}` : "";
+      const guidance = isSessionConnectionError(error) ? ` ${sessionRecovery(error)}` : "";
       return { isError: true, content: [{ type: "text", text: `${error.code || "EXECUTION_FAILED"}: ${error.message}${guidance}` }] };
     }
   });
@@ -576,7 +578,7 @@ export function createDriveItServer(options = {}) {
       // Drive It codes pass through; socket errors (ENOENT, EPIPE, ...) become a Revit hint.
       const ours = typeof error.code === "string" && error.code.includes("_") && !error.code.startsWith("ERR_");
       const failure = ours ? error : Object.assign(new Error(sessionError(error)), { code: "REVIT_UNAVAILABLE" });
-      const guidance = error.sessionConnectionFailed || isSessionConnectionError(error) ? ` ${SESSION_RECOVERY}` : "";
+      const guidance = error.sessionConnectionFailed || isSessionConnectionError(error) ? ` ${sessionRecovery(error)}` : "";
       const message = `${failure.message}${guidance} No image was captured; report the missing visual evidence rather than a visual pass.`;
       return toolError({ code: failure.code, message, detail: failure.detail });
     }
