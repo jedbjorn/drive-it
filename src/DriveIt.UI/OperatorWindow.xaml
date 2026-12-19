@@ -1,7 +1,7 @@
 <!--
-    The Drive-It operator window: the workspace root, pending outside-root requests (approve or deny
-    each once), and run history. In Dev Mode (spec #10) a caution banner says no guardrails apply and
-    the outside-root requests pane is hidden: nothing waits for one. The Settings button opens the
+    The Drive-It operator window: the workspace root and run history. Nothing in it waits for a decision: scripts
+    reach any path the Windows user can (decision #107). In Dev Mode (spec #10) a caution banner says no guardrails
+    apply. The Settings button opens the
     settings drawer (spec #23) over the window's right edge: one row per setting, today the Script
     time limit, the Require dry run switch, then the Agents row's Detect agents. With Require dry run on
     (spec #13 "The mode switcher"), a switcher at the top left offers Staged Actions mode, which gives the
@@ -256,8 +256,7 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
-                <RowDefinition x:Name="RequestsRow" Height="*" MinHeight="170" />
-                <RowDefinition Height="1.3*" MinHeight="170" />
+                <RowDefinition Height="*" MinHeight="240" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
@@ -267,7 +266,7 @@
                 <StackPanel>
                     <TextBlock FontWeight="SemiBold" Text="Dev Mode: no guardrails" />
                     <TextBlock Margin="0,2,0,0" TextWrapping="Wrap"
-                               Text="Scripts run with your full Windows rights. Nothing is refused and nothing waits for your approval, so there are no outside-root requests. Use this install only on a machine you can restore." />
+                               Text="Scripts run with your full Windows rights and nothing is refused: any module, process or package, and every Revit API call. Use this install only on a machine you can restore." />
                 </StackPanel>
             </Border>
 
@@ -292,7 +291,7 @@
                             Style="{StaticResource PrimaryButton}" Content="Save root" Click="OnSaveRoot" />
                     <TextBlock Grid.Row="2" Grid.ColumnSpan="3" Margin="0,6,0,0" Style="{StaticResource MutedText}"
                                TextWrapping="Wrap"
-                               Text="Scripts read and change files inside this folder without asking. A new root applies to future runs; history is kept." />
+                               Text="Drive-It's home folder: the script library is kept here. Scripts can also read and change files elsewhere that your Windows account can reach. A new root applies to future runs; history is kept." />
                 </Grid>
             </Border>
 
@@ -302,8 +301,8 @@
                 <TextBlock x:Name="ErrorText" Style="{StaticResource ErrorText}" />
             </Border>
 
-            <!-- Outside-root requests -->
-            <Border x:Name="RequestsPanel" Grid.Row="3" Margin="0,12,0,0" Style="{StaticResource Panel}">
+            <!-- Run history: the window's main pane, with Refresh under its details. -->
+            <Border Grid.Row="3" Margin="0,12,0,0" Style="{StaticResource Panel}">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="320" />
@@ -314,39 +313,6 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-                    <TextBlock Grid.ColumnSpan="3" Style="{StaticResource SectionText}" Text="Outside-root requests" />
-                    <ListBox x:Name="RequestList" Grid.Row="1" Style="{StaticResource OperatorList}"
-                             AutomationProperties.Name="Outside-root requests"
-                             SelectionChanged="OnRequestSelected" />
-                    <TextBlock x:Name="NoRequestsText" Grid.Row="1" Margin="10,8" Style="{StaticResource MutedText}"
-                               TextWrapping="Wrap" IsHitTestVisible="False"
-                               Text="No requests are waiting. When a script asks to work outside the root, it appears here." />
-                    <TextBox x:Name="RequestDetails" Grid.Row="1" Grid.Column="2" Style="{StaticResource DetailsBox}"
-                             AutomationProperties.Name="Request details" />
-                    <DockPanel Grid.Row="2" Grid.Column="2" Margin="0,10,0,0" LastChildFill="False">
-                        <Button x:Name="ApproveButton" DockPanel.Dock="Left" Style="{StaticResource PrimaryButton}"
-                                Content="Approve this request" Click="OnApprove"
-                                ToolTip="Allow this request once. The script retries it with the same idempotency key." />
-                        <Button x:Name="DenyButton" DockPanel.Dock="Left" Margin="8,0,0,0" Style="{StaticResource DangerButton}"
-                                Content="Deny this request" Click="OnDeny" />
-                        <Button x:Name="RefreshButton" DockPanel.Dock="Right" MinWidth="96"
-                                Content="Refresh" Click="OnRefresh" />
-                    </DockPanel>
-                </Grid>
-            </Border>
-
-            <!-- Run history -->
-            <Border Grid.Row="4" Margin="0,12,0,0" Style="{StaticResource Panel}">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="320" />
-                        <ColumnDefinition Width="12" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
                     <TextBlock Grid.ColumnSpan="3" Style="{StaticResource SectionText}" Text="Run history" />
                     <ListBox x:Name="HistoryList" Grid.Row="1" Style="{StaticResource OperatorList}"
@@ -373,10 +339,14 @@
                                Text="No runs yet." />
                     <TextBox x:Name="HistoryDetails" Grid.Row="1" Grid.Column="2" Style="{StaticResource DetailsBox}"
                              AutomationProperties.Name="Run details" />
+                    <DockPanel Grid.Row="2" Grid.Column="2" Margin="0,10,0,0" LastChildFill="False">
+                        <Button x:Name="RefreshButton" DockPanel.Dock="Right" MinWidth="96"
+                                Content="Refresh" Click="OnRefresh" />
+                    </DockPanel>
                 </Grid>
             </Border>
 
-            <TextBlock x:Name="McpText" Grid.Row="5" Margin="2,10,0,0" Style="{StaticResource MutedText}" />
+            <TextBlock x:Name="McpText" Grid.Row="4" Margin="2,10,0,0" Style="{StaticResource MutedText}" />
             </Grid>
 
             <!--

@@ -79,52 +79,6 @@ public class OperatorClientTests
     }
 
     [Fact]
-    public async Task ListPending_KeepsOnlyPendingRows_AndToleratesUnknownFields()
-    {
-        var runner = new FakeRunner().Ok("decisions list", """
-            [
-              { "id": "d-1", "runId": "run-1", "status": "approved", "requests": [] },
-              { "id": "d-2", "runId": "run-2", "status": "pending", "fingerprint": "x", "createdAt": "2026-01-01T00:00:00.000Z",
-                "displayName": "Export door schedule", "somethingNew": { "nested": true },
-                "requests": [ { "operation": "write_file", "paths": [ "D:\\out\\doors.csv" ] } ] },
-              { "status": "pending", "requests": [] },
-              { "id": "d-3", "runId": "run-3", "status": "pending",
-                "requests": [ { "operation": "read", "paths": [ "D:\\a.rvt", "D:\\b.rvt" ] }, { "operation": "delete", "paths": [ "D:\\c" ] } ] }
-            ]
-            """);
-        var pending = await new OperatorClient(runner).ListPendingAsync();
-
-        Assert.Equal(["d-2", "d-3"], pending.Select(p => p.Id));
-        Assert.Equal(@"Export door schedule — write_file D:\out\doors.csv", pending[0].Label);
-        Assert.Equal(@"run-3 — read D:\a.rvt (+2 more)", pending[1].Label);
-    }
-
-    [Fact]
-    public async Task ListPending_IsEmpty_ForAnEmptyList()
-    {
-        var runner = new FakeRunner().Ok("decisions list", "[]\n");
-        Assert.Empty(await new OperatorClient(runner).ListPendingAsync());
-    }
-
-    [Theory]
-    [InlineData(true, "decisions approve d-2", "approved")]
-    [InlineData(false, "decisions deny d-2", "denied")]
-    public async Task Decide_SendsApproveOrDeny(bool approve, string command, string status)
-    {
-        var runner = new FakeRunner().Ok(command, $$"""{ "id": "d-2", "status": "{{status}}" }""");
-        Assert.Equal(status, await new OperatorClient(runner).DecideAsync("d-2", approve));
-        Assert.Equal([command], runner.Calls);
-    }
-
-    [Fact]
-    public async Task Decide_ReportsAnAlreadyDecidedRequest()
-    {
-        var runner = new FakeRunner().Fail("decisions deny d-1", "OPERATOR_COMMAND_FAILED: Decision d-1 is approved.");
-        var error = await Assert.ThrowsAsync<OperatorException>(() => new OperatorClient(runner).DecideAsync("d-1", approve: false));
-        Assert.Contains("Decision d-1 is approved.", error.Message);
-    }
-
-    [Fact]
     public async Task ListHistory_KeepsOrder_AndStopsAtTheLimit()
     {
         var rows = string.Join(",", Enumerable.Range(0, 120).Select(i =>
@@ -347,30 +301,5 @@ public class OperatorClientTests
     {
         var runner = new FakeRunner().Ok(@"clients detect C:\m.json", "[]");
         await Assert.ThrowsAsync<OperatorException>(() => new OperatorClient(runner).DetectAgentsAsync(@"C:\m.json"));
-    }
-
-    [Fact]
-    public void PendingDetails_ListsNameIdsOperationsAndPaths()
-    {
-        using var json = JsonDocument.Parse("""
-            { "id": "d-9", "runId": "run-9", "status": "pending", "displayName": "Copy families",
-              "requests": [ { "operation": "read", "paths": [ "E:\\lib\\a.rfa", "E:\\lib\\b.rfa" ] }, { "operation": "write_file", "paths": [] } ] }
-            """);
-        var request = PendingRequest.FromJson(json.RootElement)!;
-        var lines = request.Details.Split(Environment.NewLine);
-
-        Assert.Equal(
-            ["Copy families", "", "Request: d-9", "Run: run-9", "",
-             "Operation: read", @"Resolved path: E:\lib\a.rfa", @"Resolved path: E:\lib\b.rfa", "",
-             "Operation: write_file"],
-            lines);
-        Assert.Equal(@"Copy families — read E:\lib\a.rfa (+2 more)", request.Label);
-    }
-
-    [Fact]
-    public void PendingLabel_WithoutOperations_IsTheName()
-    {
-        using var json = JsonDocument.Parse("""{ "id": "d-1", "status": "pending" }""");
-        Assert.Equal("d-1", PendingRequest.FromJson(json.RootElement)!.Label);
     }
 }

@@ -50,19 +50,6 @@ public sealed partial class DocumentDispatcher
             var root = WorkspacePolicy.CanonicalRoot(request.WorkspaceRoot);
             response.WorkspaceRoot = root;
             var prepared = PrepareOperations(application, request);
-            var policyRequests = OutsideRootRequests(root, prepared);
-            if (WorkspacePolicy.DecisionRequired && policyRequests.Count > 0 && !AllCovered(request.OutsideRootApproval, policyRequests))
-            {
-                response.Status = "policy_required";
-                response.PolicyRequests = policyRequests;
-                response.Error = new ErrorReceipt
-                {
-                    Code = "policy_required",
-                    Message = "The complete batch requires an explicit outside-root decision before execution.",
-                };
-                return response;
-            }
-
             Execute(application, request, prepared, response);
             if (string.IsNullOrEmpty(response.Status))
                 response.Status = "succeeded";
@@ -83,9 +70,10 @@ public sealed partial class DocumentDispatcher
 
     private List<PreparedOperation> PrepareOperations(UIApplication application, BrokerRequest request)
     {
-        // Preflight follows each document the batch reaches. save_as_document moves that document's
-        // projected path, so when get_active_document later selects it, save and delete are
-        // authorized for where it will live, not where it was before the batch.
+        // Preflight follows each document the batch reaches, so a batch whose save, save-as or delete cannot work
+        // (an unsaved or cloud document, an invalid path) is refused before any of it runs. save_as_document moves
+        // that document's projected path, so when get_active_document later selects it, save and delete are
+        // checked against where it will live, not where it was before the batch.
         var tracked = new List<ProjectedDocument>();
         ProjectedDocument? current = null;
         if (!string.IsNullOrWhiteSpace(request.Document?.UniqueId))
@@ -106,7 +94,7 @@ public sealed partial class DocumentDispatcher
             var item = new PreparedOperation(operation.Type);
             if (IsQuery(operation.Type))
             {
-                // Queries and selection carry no policy paths. get_active_document retargets the
+                // Queries and selection carry no file paths. get_active_document retargets the
                 // operations after it to the active document, at its projected path, and edit_family
                 // to an unsaved family copy; the rest leave the current document unchanged.
                 if (operation.Type == "get_active_document")
@@ -140,22 +128,20 @@ public sealed partial class DocumentDispatcher
             {
                 case "open_document":
                     item.DocumentArguments.Path = WorkspacePolicy.Canonicalize(item.DocumentArguments.Path, "open_document.path");
-                    item.PolicyPaths.Add(item.DocumentArguments.Path);
                     current = ProjectOpen(application, tracked, item.DocumentArguments.Path);
                     break;
                 case "create_document":
                     item.DocumentArguments.TemplatePath = WorkspacePolicy.Canonicalize(item.DocumentArguments.TemplatePath,
                         "create_document.templatePath");
-                    item.PolicyPaths.Add(item.DocumentArguments.TemplatePath);
                     current = new ProjectedDocument(null, default);
                     break;
                 case "save_document":
                     if (current is not null && !current.Path.IsUnsaved)
-                        item.PolicyPaths.Add(current.Path.ForWrite(operation.Type));
+                        current.Path.ForWrite(operation.Type);
                     break;
                 case "delete_document":
                     if (current is not null && !current.Path.IsUnsaved)
-                        item.PolicyPaths.Add(current.Path.ForWrite(operation.Type));
+                        current.Path.ForWrite(operation.Type);
                     if (current is not null)
                         tracked.Remove(current);
                     current = null;
@@ -164,7 +150,6 @@ public sealed partial class DocumentDispatcher
                     current?.Path.RequireFileOperation(operation.Type);
                     item.DocumentArguments.DestinationPath = WorkspacePolicy.Canonicalize(
                         item.DocumentArguments.DestinationPath, "save_as_document.destinationPath");
-                    item.PolicyPaths.Add(item.DocumentArguments.DestinationPath);
                     if (current is not null)
                         current.Path = new DocumentPath(item.DocumentArguments.DestinationPath);
                     break;
@@ -240,7 +225,7 @@ public sealed partial class DocumentDispatcher
                 case "save_document":
                     current = RequireDocument(current);
                     RequireTargeted(application, request.Targets, request.Id, current.Document, operation.Type);
-                    var savePath = RequireAuthorizedFile(request, response.WorkspaceRoot!, operation.Type, current);
+                    var savePath = FileOf(operation.Type, current);
                     KeepThrough(current, response, state => Save(state, savePath, response));
                     break;
                 case "save_as_document":
@@ -261,7 +246,7 @@ public sealed partial class DocumentDispatcher
                 case "delete_document":
                     current = RequireDocument(current);
                     RequireTargeted(application, request.Targets, request.Id, current.Document, operation.Type);
-                    var deletePath = RequireAuthorizedFile(request, response.WorkspaceRoot!, operation.Type, current);
+                    var deletePath = FileOf(operation.Type, current);
                     KeepThrough(current, response, state => Delete(state, deletePath, response));
                     current = null;
                     break;
@@ -849,25 +834,6 @@ public sealed partial class DocumentDispatcher
         return receipt;
     }
 
-    private static List<PolicyPathGrant> OutsideRootRequests(string root, List<PreparedOperation> operations)
-    {
-        return operations
-            .SelectMany(operation => operation.PolicyPaths
-                .Where(path => !WorkspacePolicy.IsInside(root, path))
-                .Select(path => new { operation.Type, Path = WorkspacePolicy.Canonicalize(path, "operation.path") }))
-            .GroupBy(item => item.Type)
-            .Select(group => new PolicyPathGrant
-            {
-                Operation = group.Key,
-                Paths = group.Select(item => item.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
-            }).ToList();
-    }
-
-    private static bool AllCovered(OutsideRootApproval? approval, List<PolicyPathGrant> requests)
-    {
-        return requests.All(request => request.Paths.All(path => WorkspacePolicy.IsCovered(approval, request.Operation, path)));
-    }
-
     /// <summary>
     /// The batch's projection of an open document, created at its pre-batch path the first time
     /// preflight reaches it. Keep the path information so file operations can check it strictly.
@@ -901,19 +867,10 @@ public sealed partial class DocumentDispatcher
     }
 
     /// <summary>
-    /// Fail-closed backstop for save and delete: the file the operation actually reaches must be
-    /// inside the root or covered by the batch's decision, even where preflight predicted another
-    /// target (for example, a document Revit's window switched to between preflight and execution).
+    /// The canonical file a save or delete actually reaches, which the receipt records, even where preflight predicted
+    /// another target (for example, a document Revit's window switched to between preflight and execution).
     /// </summary>
-    private static string RequireAuthorizedFile(BrokerRequest request, string root, string operation, DocumentState state)
-    {
-        var path = DocumentPath.From(state.Document).ForWrite(operation);
-        if (!WorkspacePolicy.DecisionRequired || WorkspacePolicy.IsInside(root, path)
-            || WorkspacePolicy.IsCovered(request.OutsideRootApproval, operation, path))
-            return path;
-        throw new RequestRejectedException("policy_required",
-            $"{operation} reaches {path}, outside the workspace root, and the batch's outside-root decision does not cover it.");
-    }
+    private static string FileOf(string operation, DocumentState state) => DocumentPath.From(state.Document).ForWrite(operation);
 
     private static bool HasEffects(BrokerResponse response) =>
         response.Changes.Count > 0 || response.AffectedFiles.Count > 0 || response.AffectedElements.Count > 0;
@@ -994,7 +951,6 @@ public sealed partial class DocumentDispatcher
         public ModelChangeRequest? ModelChange { get; set; }
         /// <summary>The parsed, bounded arguments of a query or selection operation.</summary>
         public object? Query { get; set; }
-        public List<string> PolicyPaths { get; } = [];
     }
 
     private sealed class ProjectedDocument(Document? source, DocumentPath path)

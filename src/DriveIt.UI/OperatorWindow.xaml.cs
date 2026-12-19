@@ -16,11 +16,10 @@ namespace DriveIt.UI;
 
 /// <summary>
 /// The operator window, with the PowerShell window's behavior: on open it shows the selected
-/// root, reads the Script time limit and refreshes both lists (selecting the first row of each),
-/// then offers the folder picker when no root is selected yet. Save root, Approve and Deny call
-/// operator.js; a decision refreshes the lists. Failures show in the banner instead of a message
-/// box. In Dev Mode the "Dev Mode: no guardrails" banner stays shown and the outside-root
-/// requests pane is hidden (spec #10 "Visibility").
+/// root, reads the Script time limit and refreshes run history (selecting the first row), then
+/// offers the folder picker when no root is selected yet. Save root and Refresh call operator.js.
+/// Nothing waits for a decision (decision #107). Failures show in the banner instead of a message
+/// box. In Dev Mode the "Dev Mode: no guardrails" banner stays shown (spec #10 "Visibility").
 /// <para>
 /// Settings (spec #23) opens a drawer over the window's right edge with the rest dimmed and
 /// inert. It re-reads <c>operator.js settings get</c> on every open and shows its own errors
@@ -73,9 +72,6 @@ public partial class OperatorWindow : Window
         if (mode == DriveItMode.Dev)
         {
             DevModePanel.Visibility = Visibility.Visible;
-            RequestsPanel.Visibility = Visibility.Collapsed;
-            RequestsRow.Height = new GridLength(0);
-            RequestsRow.MinHeight = 0;
         }
         McpText.Text = "MCP configuration: " + mcpConfigurationPath;
         McpText.ToolTip = mcpConfigurationPath;
@@ -93,7 +89,7 @@ public partial class OperatorWindow : Window
         UpdateButtons();
     }
 
-    /// <summary>Completes once the first load (root and both lists) has finished, whether or not it failed.</summary>
+    /// <summary>Completes once the first load (root and run history) has finished, whether or not it failed.</summary>
     public Task Ready => _ready.Task;
 
     /// <summary>The install mode the window was opened in.</summary>
@@ -101,9 +97,6 @@ public partial class OperatorWindow : Window
 
     /// <summary>True while the "Dev Mode: no guardrails" banner is shown.</summary>
     public bool DevModeBannerShown => DevModePanel.Visibility == Visibility.Visible;
-
-    /// <summary>True while the outside-root requests pane is shown.</summary>
-    public bool RequestsShown => RequestsPanel.Visibility == Visibility.Visible;
 
     /// <summary>The root operator.js reported, or null when none is selected.</summary>
     public string? WorkspaceRoot { get; private set; }
@@ -189,8 +182,6 @@ public partial class OperatorWindow : Window
         }
     }
 
-    public int PendingCount => RequestList.Items.Count;
-
     public int HistoryCount => HistoryList.Items.Count;
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
@@ -205,7 +196,7 @@ public partial class OperatorWindow : Window
                 RootText.Text = WorkspaceRoot ?? "";
                 found = true;
                 ShowSettings(await _client.GetSettingsAsync());
-                await RefreshListsAsync();
+                await RefreshHistoryAsync();
             });
             if (_stagedRequested) await ShowStagedAsync(_stagedRunId);
             else if (found && WorkspaceRoot is null && _promptForMissingRoot && BrowseForRoot()) await SaveRootAsync();
@@ -561,43 +552,15 @@ public partial class OperatorWindow : Window
         }
     }
 
-    private async void OnApprove(object sender, RoutedEventArgs e) => await DecideAsync(approve: true);
+    private void OnRefresh(object sender, RoutedEventArgs e) => _refreshAction = RunAsync(RefreshHistoryAsync);
 
-    private async void OnDeny(object sender, RoutedEventArgs e) => await DecideAsync(approve: false);
-
-    private void OnRefresh(object sender, RoutedEventArgs e) => _refreshAction = RunAsync(RefreshListsAsync);
-
-    private async Task DecideAsync(bool approve)
+    private async Task RefreshHistoryAsync()
     {
-        if (RequestList.SelectedItem is not PendingRequest request) return;
-        await RunAsync(async () =>
-        {
-            await _client.DecideAsync(request.Id, approve);
-            await RefreshListsAsync();
-        });
-    }
-
-    private async Task RefreshListsAsync()
-    {
-        var pending = await _client.ListPendingAsync();
         var history = await _client.ListHistoryAsync();
-
-        RequestList.ItemsSource = pending;
-        if (pending.Count > 0) RequestList.SelectedIndex = 0;
-        else RequestDetails.Clear();
-        NoRequestsText.Visibility = pending.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-
         HistoryList.ItemsSource = history;
         if (history.Count > 0) HistoryList.SelectedIndex = 0;
         else HistoryDetails.Clear();
         NoHistoryText.Visibility = history.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private void OnRequestSelected(object sender, SelectionChangedEventArgs e)
-    {
-        RequestDetails.Text = RequestList.SelectedItem is PendingRequest request ? request.Details : "";
-        RequestDetails.ScrollToHome();
-        UpdateButtons();
     }
 
     private void OnHistorySelected(object sender, SelectionChangedEventArgs e)
@@ -649,9 +612,6 @@ public partial class OperatorWindow : Window
 
     private void UpdateButtons()
     {
-        var selected = RequestList.SelectedItem is PendingRequest;
-        ApproveButton.IsEnabled = !_busy && selected;
-        DenyButton.IsEnabled = !_busy && selected;
         SaveRootButton.IsEnabled = !_busy;
         BrowseButton.IsEnabled = !_busy;
         RefreshButton.IsEnabled = !_busy;
@@ -716,7 +676,7 @@ public partial class OperatorWindow : Window
         return _modeAction;
     }
 
-    /// <summary>Clicks Refresh and completes once both lists have been read again.</summary>
+    /// <summary>Clicks Refresh and completes once run history has been read again.</summary>
     public Task ClickRefreshAsync()
     {
         _refreshAction = Task.CompletedTask;

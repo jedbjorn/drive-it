@@ -47,49 +47,22 @@ Assert-OperatorTest ((Get-DriveItWorkspace).root -eq $secondRoot) 'The root did 
 
 $seed = [ordered]@{
     root = $secondRoot
-    decisions = @(
-        [ordered]@{
-            id = 'request-1'
-            runId = 'run-1'
-            status = 'pending'
-            createdAt = '2026-01-01T00:00:00.000Z'
-            requests = @(
-                [ordered]@{ operation = 'read'; paths = @('C:\outside\one.rvt') },
-                [ordered]@{ operation = 'write'; paths = @('C:\outside\two.rvt') }
-            )
-        },
-        [ordered]@{
-            id = 'request-2'
-            runId = 'run-2'
-            status = 'pending'
-            createdAt = '2026-01-01T00:00:01.000Z'
-            requests = @([ordered]@{ operation = 'delete'; paths = @('C:\outside\three.rvt') })
-        }
-    )
     history = @(
         [ordered]@{ runId = 'run-1'; status = 'succeeded'; startedAt = '2026-01-01T00:00:00.000Z'; workspaceRoot = 'C:\old-root' },
-        [ordered]@{ runId = 'run-2'; status = 'denied'; startedAt = '2026-01-01T00:00:01.000Z'; workspaceRoot = 'C:\new-root' }
+        [ordered]@{ runId = 'run-2'; status = 'denied'; startedAt = '2026-01-01T00:00:01.000Z'; workspaceRoot = 'C:\new-root' },
+        [ordered]@{ runId = 'run-3'; status = 'pending'; startedAt = '2026-01-01T00:00:02.000Z'; workspaceRoot = 'C:\new-root' }
     )
 }
 [IO.Directory]::CreateDirectory($StateDirectory) | Out-Null
 [IO.File]::WriteAllText((Join-Path $StateDirectory 'operator-stub.json'), ($seed | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
 
-Assert-OperatorTest (@(Get-DriveItPendingApprovals).Count -eq 2) 'The pending requests were not listed.'
-$approval = Set-DriveItApprovalDecision -RequestId 'request-1' -Decision 'approved'
-Assert-OperatorTest ($approval.status -eq 'approved') 'The approval was not recorded.'
-Assert-OperatorTest (@(Get-DriveItPendingApprovals).Count -eq 1) 'A completed decision remained pending.'
-
-$repeatFailed = $false
-try {
-    Set-DriveItApprovalDecision -RequestId 'request-1' -Decision 'denied' | Out-Null
-} catch {
-    $repeatFailed = $true
+# Decision #107: the approval commands are gone; history from before it (pending, denied) still lists.
+foreach ($removed in @('Get-DriveItPendingApprovals', 'Set-DriveItApprovalDecision')) {
+    Assert-OperatorTest ($null -eq (Get-Command -Module DriveIt.Operator -Name $removed -ErrorAction SilentlyContinue)) "$removed is still exported."
 }
-Assert-OperatorTest $repeatFailed 'An existing decision could be overwritten.'
-$storedApproval = Set-DriveItApprovalDecision -RequestId 'request-2' -Decision 'denied'
-Assert-OperatorTest ($storedApproval.status -eq 'denied') 'The denial was not recorded.'
-Assert-OperatorTest ((Get-DriveItRunHistory -Limit 1).runId -eq 'run-2') 'Run history was not newest-first.'
+Assert-OperatorTest ((Get-DriveItRunHistory -Limit 1).runId -eq 'run-3') 'Run history was not newest-first.'
+Assert-OperatorTest (((@(Get-DriveItRunHistory) | ForEach-Object { $_.status }) -join ',') -eq 'pending,denied,succeeded') 'Old pending and denied receipts were not listed.'
 Set-DriveItWorkspace -Root $firstRoot | Out-Null
-Assert-OperatorTest (@(Get-DriveItRunHistory).Count -eq 2) 'Changing the root removed run history.'
+Assert-OperatorTest (@(Get-DriveItRunHistory).Count -eq 3) 'Changing the root removed run history.'
 
 Write-Output 'operator tests passed'

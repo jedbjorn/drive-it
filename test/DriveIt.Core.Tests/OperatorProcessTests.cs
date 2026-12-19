@@ -53,10 +53,7 @@ public class OperatorProcessTests
             // operator.js canonicalizes (on Windows that can expand 8.3 names in the temp path).
             Assert.EndsWith(Path.DirectorySeparatorChar + "workspace with spaces é", saved);
             Assert.Equal(saved, await client.GetWorkspaceAsync());
-            Assert.Empty(await client.ListPendingAsync());
             Assert.Empty(await client.ListHistoryAsync());
-            var error = await Assert.ThrowsAsync<OperatorException>(() => client.DecideAsync("missing", approve: true));
-            Assert.Contains("Unknown outside-root decision: missing", error.Message);
         }
         finally
         {

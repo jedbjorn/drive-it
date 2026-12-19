@@ -152,25 +152,19 @@ New-Item -ItemType Directory -Force $outsideDirectory | Out-Null
 $documentId = $null
 
 try {
-    # --- Add-in outside-root check (WorkspacePolicy.cs, DocumentDispatcher) ---
+    # --- Outside-root save and delete: no decision in either mode (decision #107) ---
+    $label = if ($dev) { "dev" } else { "standard" }
     $outside = Invoke-Model $null @(
         @{ type = "create_document"; arguments = @{ kind = "rvt"; templatePath = $projectTemplate } },
         @{ type = "save_as_document"; arguments = @{ destinationPath = $outsideRvt; overwrite = $true } }
     )
-    if ($dev) {
-        Assert-Status $outside "succeeded" "dev: outside-root save-as with no decision"
-        Assert-True ($null -eq (Get-Field $outside "policyRequests")) "dev: the outside-root save-as asked for a decision."
-        Assert-True (Test-Path $outsideRvt -PathType Leaf) "dev: the outside-root save-as did not create the file."
-        $deleted = Invoke-Model (Document-Target $outside.document.uniqueId) @(@{ type = "delete_document"; arguments = @{} })
-        Assert-Status $deleted "succeeded" "dev: outside-root delete with no decision"
-        Assert-True (-not (Test-Path $outsideRvt)) "dev: the outside-root delete left the file."
-        $checks.Add("dev_outside_root_save_and_delete_without_decision")
-    }
-    else {
-        Assert-Status $outside "policy_required" "standard: outside-root save-as"
-        Assert-True (-not (Test-Path $outsideRvt)) "standard: policy_required created the outside-root file."
-        $checks.Add("standard_outside_root_policy_required")
-    }
+    Assert-Status $outside "succeeded" "${label}: outside-root save-as with no decision"
+    Assert-True ($null -eq (Get-Field $outside "policyRequests")) "${label}: the outside-root save-as asked for a decision."
+    Assert-True (Test-Path $outsideRvt -PathType Leaf) "${label}: the outside-root save-as did not create the file."
+    $deleted = Invoke-Model (Document-Target $outside.document.uniqueId) @(@{ type = "delete_document"; arguments = @{} })
+    Assert-Status $deleted "succeeded" "${label}: outside-root delete with no decision"
+    Assert-True (-not (Test-Path $outsideRvt)) "${label}: the outside-root delete left the file."
+    $checks.Add("${label}_outside_root_save_and_delete_without_decision")
 
     # --- Bridge refusals, in one hold on a disposable in-root model ---
     $created = Invoke-Model $null @(

@@ -108,9 +108,6 @@ function Assert-OperatorDrawer {
     param([Parameter(Mandatory)]$Window, [Parameter(Mandatory)][string]$Text)
     $sections = @($Window.mainWindowSections)
     $expected = @('Workspace root', 'Run history')
-    if ($Window.requestsShown) {
-        $expected += 'Outside-root requests'
-    }
     foreach ($name in $expected) {
         if ($sections -notcontains $name) {
             throw "The main window ($($Window.theme)) is missing '$name': $Text"

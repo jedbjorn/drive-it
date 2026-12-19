@@ -17,7 +17,7 @@ param(
 #     RemoveExistingProducts, and the lower version, its app files, add-ins, mcp.json, user mode
 #     file and admin marker are exactly as before;
 #   - this MSI over it with no mode upgrades and keeps Dev Mode, and the Drive-It window shows the
-#     Dev Mode banner with no outside-root requests pane (msi.Tests.ps1 holds the standard case);
+#     Dev Mode banner (msi.Tests.ps1 holds the standard case);
 #     /x removes it.
 # The unelevated refusals (recorded dev, DRIVEIT_MODE=dev) need a limited token, which the
 # runner cannot give msiexec; the same action refuses them, proven live on W10C.
@@ -136,7 +136,7 @@ try {
     Assert-ModeTest ($upgraded.Count -eq 1 -and $upgraded[0] -ne $lower[0]) "The upgrade did not replace the lower version: $($upgraded -join '; ')."
     Assert-ModeTest ((Get-ResolvedMode) -eq 'dev' -and [IO.File]::Exists($marker)) 'The elevated upgrade did not keep Dev Mode.'
 
-    # Spec #10 "Visibility": the window resolves Dev Mode itself, shows the banner and hides the requests pane.
+    # Spec #10 "Visibility": the window resolves Dev Mode itself and shows the banner.
     # Spec #23 AC-11 in Dev Mode: Detect agents against a throwaway APPDATA holding only Claude Desktop,
     # which gets the install's own mcp.json entry, and an absent CODEX_HOME; the second theme's run
     # changes nothing. Claude Code stays at the real profile (operator-self-test.ps1 says why).
@@ -145,7 +145,7 @@ try {
     [IO.Directory]::CreateDirectory((Split-Path -Parent $claudeDesktop)) | Out-Null
     $selfTest = Invoke-OperatorSelfTest -Exe $operatorExe -Report (Join-Path $LogDirectory 'operator-self-test-dev.json') -Screenshots (Join-Path $LogDirectory 'window-screens\dev') -DetectAgents -ClientProfile $clientProfile
     foreach ($window in @($selfTest.windows)) {
-        Assert-ModeTest ($window.mode -eq 'dev' -and $window.devModeBanner -and -not $window.requestsShown) "The Dev Mode window does not show Dev Mode: $($window | ConvertTo-Json -Compress)"
+        Assert-ModeTest ($window.mode -eq 'dev' -and $window.devModeBanner -and @($window.mainWindowSections) -notcontains 'Outside-root requests') "The Dev Mode window does not show Dev Mode: $($window | ConvertTo-Json -Compress)"
     }
     # Spec #13 AC-18: the Require dry run switch and Staged Actions mode in Dev Mode, against a throwaway data
     # directory so the install's own settings and history stay untouched; screenshots beside the window's.

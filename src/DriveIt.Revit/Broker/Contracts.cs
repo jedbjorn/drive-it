@@ -11,7 +11,6 @@ public sealed class BrokerRequest
     public DocumentTarget? Document { get; set; }
     public string WorkspaceRoot { get; set; } = "";
     public List<TypedOperation> Operations { get; set; } = [];
-    public OutsideRootApproval? OutsideRootApproval { get; set; }
     public CaptureRequest? Capture { get; set; }
     /// <summary>hold.begin only: the run's display name and the time it has left.</summary>
     public HoldRequest? Hold { get; set; }
@@ -218,20 +217,6 @@ public sealed class PointRequest
     public double Z { get; set; }
 }
 
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed class OutsideRootApproval
-{
-    public string DecisionId { get; set; } = "";
-    public List<PolicyPathGrant> Grants { get; set; } = [];
-}
-
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed class PolicyPathGrant
-{
-    public string Operation { get; set; } = "";
-    public List<string> Paths { get; set; } = [];
-}
-
 public sealed class BrokerResponse
 {
     public string Id { get; set; } = "";
@@ -243,7 +228,6 @@ public sealed class BrokerResponse
     public List<string> AffectedFiles { get; set; } = [];
     public List<long> AffectedElements { get; set; } = [];
     public List<CheckReceipt> Checks { get; set; } = [];
-    public List<PolicyPathGrant>? PolicyRequests { get; set; }
     public CaptureReceipt? Capture { get; set; }
     public List<ViewSummary>? CreatedViews { get; set; }
     /// <summary>

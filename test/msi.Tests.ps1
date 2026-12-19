@@ -395,10 +395,10 @@ Assert-MsiTest ((@($windows[0].agents.results) | Where-Object { $_.client -eq 'c
 $desktopAfter = Get-Content -LiteralPath $claudeDesktop -Raw | ConvertFrom-Json
 Assert-MsiTest ($desktopAfter.preferences.keep -eq $true -and [IO.File]::ReadAllText("$claudeDesktop.drive-it.bak") -eq $desktopWithout) 'Detect agents lost a Claude Desktop setting or wrote no backup.'
 Assert-MsiTest ([IO.File]::ReadAllText($claudeCode) -eq $codeBefore -and [IO.File]::ReadAllText($codex) -eq $codexBefore) 'Detect agents changed a client that was already set up.'
-# Standard (spec #10 "Visibility"): no Dev Mode banner, and the outside-root requests pane is shown.
+# Standard (spec #10 "Visibility"): no Dev Mode banner; and no outside-root requests pane (decision #107).
 # msi-mode.Tests.ps1 holds the Dev Mode case.
 foreach ($window in @($selfTest.windows)) {
-    Assert-MsiTest ($window.mode -eq 'standard' -and -not $window.devModeBanner -and $window.requestsShown) "The standard install's window is not in standard mode: $($window | ConvertTo-Json -Compress)"
+    Assert-MsiTest ($window.mode -eq 'standard' -and -not $window.devModeBanner -and @($window.mainWindowSections) -notcontains 'Outside-root requests') "The standard install's window is not in standard mode: $($window | ConvertTo-Json -Compress)"
 }
 # Spec #13 AC-18: the Require dry run switch and Staged Actions mode in a standard install, against a throwaway data
 # directory so the install's own settings and history stay untouched; screenshots beside the window's.
