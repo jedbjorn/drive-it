@@ -69,15 +69,31 @@ export class SettingsStore {
   }
 
   async setRequireDryRun(value) {
+    return this.setSwitch("requireDryRun", "Require dry run", value);
+  }
+
+  // Spec #33 "Auto-dismiss Revit dialogs" (decision #111): true only when settings.json holds true; missing or
+  // malformed reads as off. The add-in reads the same file (DriveIt.Core AutoDismissDialogs) per request. Only the
+  // Drive-It window and operator.js write it; no MCP tool does.
+  async autoDismissDialogs() {
+    return (await this.stored()).autoDismissDialogs === true;
+  }
+
+  async setAutoDismissDialogs(value) {
+    return this.setSwitch("autoDismissDialogs", "Auto-dismiss Revit dialogs", value);
+  }
+
+  // An on/off setting: true, false, "on" or "off" (any case); anything else is refused and nothing is written.
+  async setSwitch(name, label, value) {
     const text = typeof value === "string" ? value.trim().toLowerCase() : value;
     const on = text === true || text === "on" ? true : text === false || text === "off" ? false : null;
     if (on === null) {
-      const error = new Error("Require dry run takes on or off.");
+      const error = new Error(`${label} takes on or off.`);
       error.code = "INVALID_SETTING";
       throw error;
     }
-    await writeJsonAtomic(this.file, { ...(await this.stored()), requireDryRun: on });
-    return { requireDryRun: on };
+    await writeJsonAtomic(this.file, { ...(await this.stored()), [name]: on });
+    return { [name]: on };
   }
 
   // The run's timeout: the agent's timeoutMs when given, else 30 s; never above the setting.
