@@ -51,3 +51,7 @@ A successful session response contains the selected Revit process and its versio
 ```
 
 If the connection fails, check that the process ID belongs to Revit and that the Drive-It add-in loaded successfully.
+
+## Revit dialogs
+
+Drive-It never answers or dismisses a Revit dialog. A modal dialog or error message blocks Revit, so a Drive-It request waits until its time limit runs out, and `get_revit_session` reports that the add-in does not answer or that the open documents could not be read. Drive-It cannot tell a dialog from another stall. In those cases the tool result tells the agent that a Revit error or dialog may be open, and to ask you to check Revit, close it, and then retry. Close the dialog in Revit and the agent can call the tool again.
